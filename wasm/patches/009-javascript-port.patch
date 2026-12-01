@@ -928,23 +928,63 @@ diff --git a/src/monst.c b/src/monst.c
 diff --git a/src/nhlua.c b/src/nhlua.c
 --- a/src/nhlua.c
 +++ b/src/nhlua.c
-@@ -405,6 +405,15 @@
+@@ -403,7 +403,16 @@
+         if (typ == char2typ[i].typ)
+             return char2typ[i].ch;
      return 'x';
- }
- 
++}
++
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +/* api.map.getmap's mapchr */
 +char
 +ext_typ2chr(schar typ)
 +{
 +    return splev_typ2chr(typ);
-+}
+ }
 +#endif
-+
+ 
  DISABLE_WARNING_UNREACHABLE_CODE
  
- /* local t = nh.gettrap(x,y); */
-@@ -2562,6 +2571,10 @@
+@@ -2522,9 +2531,38 @@
+         nhl_done(L);
+         return (lua_State *) 0;
+     }
++
++    return L;
++}
++
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++/* An extension's api.des.* outside a level builder: nhl_init()'s state
++   without nhlib.lua (which draws random numbers). */
++lua_State *
++ext_runtime_lua(void)
++{
++    nhl_sandbox_info sbi = { NHL_SB_SAFE, 1 * 1024 * 1024, 0, 1 * 1024 * 1024 };
++    lua_State *L = nhlL_newstate(&sbi, "ext_runtime_lua");
+ 
++    if (!L)
++        return 0;
++    iflags.in_lua = TRUE;
++#ifdef NHL_SANDBOX
++    nhlL_openlibs(L, sbi.flags);
++#else
++    luaL_openlibs(L);
++#endif
++    lua_newtable(L);
++    luaL_setfuncs(L, nhl_functions, 0);
++    lua_setglobal(L, "nh");
++    init_nhc_data(L);
++    init_u_data(L);
++    l_selection_register(L);
++    l_register_des(L);
++    l_obj_register(L);
+     return L;
+ }
++#endif
+ 
+ RESTORE_WARNING_CONDEXPR_IS_CONSTANT
+ 
+@@ -2562,6 +2600,10 @@
          ret = FALSE;
          goto give_up;
      }
@@ -955,7 +995,7 @@ diff --git a/src/nhlua.c b/src/nhlua.c
  
      if (!nhl_loadlua(L, name)) {
          ret = FALSE;
-@@ -3078,7 +3091,13 @@
+@@ -3078,7 +3120,13 @@
          {
              const char *env_seed = nh_getenv("NETHACK_SEED");
              if (env_seed) {

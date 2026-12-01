@@ -697,22 +697,51 @@ ext_build_level(lua_State *L, const char *file)
 static void put_object(struct obj *);
 static void put_monster(struct monst *);
 
+static int run_des(lua_State *, const char *);
+extern lua_State *ext_runtime_lua(void);   /* nhlua.c */
+
 EMSCRIPTEN_KEEPALIVE int
 ext_op_des(const char *code, int kind)
 {
-    lua_State *L = build_L;
-
-    if (!L)
-        return -1;
     ext_last_obj = 0;
     ext_last_mon = 0;
-    if (luaL_loadbuffer(L, code, strlen(code), "=extension") != LUA_OK) {
-        impossible("extension des: %s", lua_tostring(L, -1));
-        lua_pop(L, 1);
-        return -1;
+    if (build_L) {
+        if (run_des(build_L, code) < 0)
+            return -1;
+    } else {
+        /* During play: map origin (0, 0), the whole map, no room, the
+           level's flags untouched; changed trap squares are redrawn. */
+        lua_State *L = ext_runtime_lua();
+        coordxy xstart = gx.xstart, ystart = gy.ystart,
+                xsize = gx.xsize, ysize = gy.ysize;
+        struct trap *t;
+        int ntraps = 0, i, r;
+        struct { coordxy x, y; int ttyp; } before[256];
+
+        if (!L)
+            return -1;
+        for (t = gf.ftrap; t && ntraps < 256; t = t->ntrap, ntraps++)
+            before[ntraps].x = t->tx, before[ntraps].y = t->ty,
+            before[ntraps].ttyp = t->ttyp;
+        create_des_coder(); /* (sets the origin to (1, 0)) */
+        gx.xstart = 0, gy.ystart = 0, gx.xsize = COLNO, gy.ysize = ROWNO;
+        r = run_des(L, code);
+        free((genericptr_t) gc.coder);
+        gc.coder = NULL;
+        gx.xstart = xstart, gy.ystart = ystart;
+        gx.xsize = xsize, gy.ysize = ysize;
+        nhl_done(L);
+        for (t = gf.ftrap; t; t = t->ntrap) {
+            for (i = 0; i < ntraps; i++)
+                if (before[i].x == t->tx && before[i].y == t->ty
+                    && before[i].ttyp == t->ttyp)
+                    break;
+            if (i == ntraps)
+                newsym(t->tx, t->ty);
+        }
+        if (r < 0)
+            return -1;
     }
-    if (nhl_pcall_handle(L, 0, 0, "extension", NHLpa_impossible))
-        return -1;
     jreset();
     if (kind == 1 && ext_last_obj)
         put_object(ext_last_obj);
@@ -721,6 +750,17 @@ ext_op_des(const char *code, int kind)
     else
         jput("null");
     return 0;
+}
+
+static int
+run_des(lua_State *L, const char *code)
+{
+    if (luaL_loadbuffer(L, code, strlen(code), "=extension") != LUA_OK) {
+        impossible("extension des: %s", lua_tostring(L, -1));
+        lua_pop(L, 1);
+        return -1;
+    }
+    return nhl_pcall_handle(L, 0, 0, "extension", NHLpa_impossible) ? -1 : 0;
 }
 
 /* The object or monster a des.* callback is about. */
