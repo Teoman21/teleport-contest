@@ -155,6 +155,32 @@ diff --git a/src/allmain.c b/src/allmain.c
  
      flags.pantheon = -1; /* role_init() will reset this */
      role_init();         /* must be before init_dungeons(), u_init(),
+diff --git a/src/apply.c b/src/apply.c
+--- a/src/apply.c
++++ b/src/apply.c
+@@ -4231,6 +4231,22 @@
+     if (!retouch_object(&obj, FALSE))
+         return ECMD_TIME; /* evading your grasp costs a turn; just be
+                              grateful that you don't drop it as well */
++
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    switch (ext_hook_object_used(obj, "apply")) {
++    case EXT_TRUE:
++        return ECMD_TIME;
++    case EXT_USED_UP:
++        useup(obj);
++        return ECMD_TIME;
++    }
++    if (ext_module_object(obj)) { /* a module's box, or nothing known */
++        if (Is_box(obj))
++            return use_container(&obj, TRUE, FALSE);
++        pline("Sorry, I don't know how to use that.");
++        return ECMD_OK;
++    }
++#endif
+ 
+     if (obj->oclass == WAND_CLASS)
+         return do_break_wand(obj);
 diff --git a/src/artifact.c b/src/artifact.c
 --- a/src/artifact.c
 +++ b/src/artifact.c
@@ -174,7 +200,7 @@ diff --git a/src/artifact.c b/src/artifact.c
  /* note: artiexist[] and artidisco[] don't need to be in struct ga; they
   * get explicitly initialized at game start so don't need to be part of
   * bulk re-init if game restart ever gets implemented.  They are saved
-@@ -83,6 +88,30 @@
+@@ -83,6 +88,50 @@
  staticfn void hack_artifacts(void);
  
  /* handle some special cases; must be called after u_init() */
@@ -200,11 +226,63 @@ diff --git a/src/artifact.c b/src/artifact.c
 +    a->acolor = NO_COLOR;
 +    return m;
 +}
++
++/* api.consume of a module artifact: it lives on in what its module made
++   of it, still existing and found, with no origin */
++void
++ext_artifact_keep(int m)
++{
++    struct arti_info *ai = &artiexist[m];
++
++    ai->gift = ai->wish = ai->named = ai->viadip = ai->lvldef = ai->bones
++        = ai->rndm = 0;
++}
++
++boolean
++ext_artifact_kept(int m)
++{
++    struct arti_info *ai = &artiexist[m];
++
++    return ai->exists && !(ai->gift || ai->wish || ai->named || ai->viadip
++                           || ai->lvldef || ai->bones || ai->rndm);
++}
 +#endif
 +
  staticfn void
  hack_artifacts(void)
  {
+@@ -1739,7 +1788,11 @@
+      * invoke power, and a (theoretical) artifact one that doesn't have an
+      * invoke power */
+     if (obj->otyp == CRYSTAL_BALL)
++        return GETOBJ_SUGGEST;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_invokable(obj))
+         return GETOBJ_SUGGEST;
++#endif
+ 
+     return GETOBJ_EXCLUDE;
+ }
+@@ -2137,6 +2190,19 @@
+         impossible("arti_invoke without obj");
+         return ECMD_OK;
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_invokable(obj)) { /* invoking it is its module's business */
++        switch (ext_hook_object_used(obj, "invoke")) {
++        case EXT_TRUE:
++            return ECMD_TIME;
++        case EXT_USED_UP:
++            useup(obj);
++            return ECMD_TIME;
++        }
++        pline1(nothing_happens);
++        return ECMD_TIME;
++    }
++#endif
+     oart = get_artifact(obj);
+     if (oart == &artilist[ART_NONARTIFACT] || !oart->inv_prop) {
+         if (obj->otyp == CRYSTAL_BALL)
 diff --git a/src/cmd.c b/src/cmd.c
 --- a/src/cmd.c
 +++ b/src/cmd.c
@@ -289,13 +367,25 @@ diff --git a/src/cmd.c b/src/cmd.c
 diff --git a/src/display.c b/src/display.c
 --- a/src/display.c
 +++ b/src/display.c
-@@ -2693,6 +2693,10 @@
+@@ -2273,6 +2273,9 @@
+         return;
+ #endif
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_refresh_reflections(); /* reflection overlays (api.map.reflect) */
++#endif
+     /* get this done now, before we place the cursor on the hero */
+     if (disp.botl || disp.botlx)
+         bot();
+@@ -2693,6 +2696,12 @@
      }
      glyphinfo->ttychar = gs.showsyms[glyphinfo->gm.sym.symidx];
      glyphinfo->glyph = glyph;
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +    if (ext_ndescs)
 +        ext_desc_glyphinfo(x, y, glyph, glyphinfo);
++    if (ext_nmons)
++        ext_monster_color(x, y, glyph, glyphinfo);
 +#endif
  }
  
@@ -347,24 +437,46 @@ diff --git a/src/do.c b/src/do.c
      return;
  }
  
+@@ -2111,6 +2127,9 @@
+                 newsym(u.ux, u.uy);
+             }
+         }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        ext_transfer_landing(); /* api.transfer's requested square */
++#endif
+         if (gd.dfr_post_msg && !on_level(&u.uz, &oldlev))
+             pline1(gd.dfr_post_msg);
+     }
+diff --git a/src/dokick.c b/src/dokick.c
+--- a/src/dokick.c
++++ b/src/dokick.c
+@@ -1391,6 +1391,10 @@
+         return ECMD_TIME;
+     }
+     gm.maploc = &levl[x][y];
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_hook_move("hero_kick", x, y) == EXT_FALSE)
++        return ECMD_TIME; /* a listener resolved the kick */
++#endif
+ 
+     /*
+      * The next five tests should stay in their present order:
 diff --git a/src/dungeon.c b/src/dungeon.c
 --- a/src/dungeon.c
 +++ b/src/dungeon.c
-@@ -8,6 +8,13 @@
+@@ -8,6 +8,11 @@
  #include "dlb.h"
  
  #define DUNGEON_FILE "dungeon.lua"
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
-+#define DNAME(dnum) ext_dname(dnum)          /* the branch's displayName */
-+#define PROTONAME(proto) ext_proto_name(proto)
++#define PROTONAME(proto) ext_proto_name(proto) /* a level's displayName */
 +#else
-+#define DNAME(dnum) (svd.dungeons[dnum].dname)
 +#define PROTONAME(proto) (proto)
 +#endif
  
  #define X_START "x-strt"
  #define X_LOCATE "x-loca"
-@@ -1285,6 +1292,9 @@
+@@ -1285,6 +1290,9 @@
      svs.sp_levchn = (s_level *) 0;
  
      lua_settop(L, 0);
@@ -374,30 +486,17 @@ diff --git a/src/dungeon.c b/src/dungeon.c
  
      lua_getglobal(L, "dungeon");
      if (!lua_istable(L, -1))
-@@ -2310,7 +2320,7 @@
-             Sprintf(buf, "%c %s to %s: %d",
-                     bymenu ? chr_u_on_lvl(&br->end1) : ' ',
-                     br_string(br->type),
--                    svd.dungeons[br->end2.dnum].dname, depth(&br->end1));
-+                    DNAME(br->end2.dnum), depth(&br->end1));
-             if (bymenu)
-                 tport_menu(win, buf, lchoices_p, &br->end1,
-                            unreachable_level(&br->end1, FALSE));
-@@ -2347,11 +2357,11 @@
-         descr = unplaced ? "depth" : "level";
-         nlev = dptr->num_dunlevs;
-         if (nlev > 1)
--            Snprintf(buf, sizeof buf, "%s: %s %d to %d", dptr->dname,
-+            Snprintf(buf, sizeof buf, "%s: %s %d to %d", DNAME(i),
-                      makeplural(descr), dptr->depth_start,
-                      dptr->depth_start + nlev - 1);
-         else
--            Snprintf(buf, sizeof buf, "%s: %s %d", dptr->dname,
-+            Snprintf(buf, sizeof buf, "%s: %s %d", DNAME(i),
-                      descr, dptr->depth_start);
+@@ -1346,6 +1354,9 @@
  
-         /* Most entrances are uninteresting. */
-@@ -2381,7 +2391,7 @@
+     init_castle_tune();
+     fixup_level_locations();
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_name_branch(); /* the game prints the replacement's name */
++#endif
+     nhl_done(L);
+     free_proto_dungeon(&pd);
+ #ifdef DEBUG
+@@ -2381,7 +2392,7 @@
  
              Sprintf(buf, "%c %s: %d",
                      chr_u_on_lvl(&slev->dlevel),
@@ -406,6 +505,32 @@ diff --git a/src/dungeon.c b/src/dungeon.c
              if (Is_stronghold(&slev->dlevel))
                  Sprintf(eos(buf), " (tune %s)", svt.tune);
              if (bymenu)
+diff --git a/src/end.c b/src/end.c
+--- a/src/end.c
++++ b/src/end.c
+@@ -285,6 +285,12 @@
+         }
+     }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_killer(mptr)) {
++        Strcpy(buf, ext_killer(mptr));
++        svk.killer.format = KILLED_BY_AN;
++    }
++#endif
+     Strcpy(svk.killer.name, buf);
+ 
+     /* might need to fix up multi_reason if 'mtmp' caused the reason */
+@@ -1679,6 +1685,9 @@
+ nh_terminate(int status)
+ {
+     program_state.in_moveloop = 0; /* won't be returning to normal play */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_exiting = TRUE; /* a hook paused around this must not resume */
++#endif
+ 
+ #ifdef NOMUX_CAPTURE
+     /* Issue #460: capture the final post-topten screen state once,
 diff --git a/src/files.c b/src/files.c
 --- a/src/files.c
 +++ b/src/files.c
@@ -477,6 +602,174 @@ diff --git a/src/insight.c b/src/insight.c
      show_achievements(final);
  
      /* Pop up the window and wait for a key */
+diff --git a/src/lock.c b/src/lock.c
+--- a/src/lock.c
++++ b/src/lock.c
+@@ -4,6 +4,18 @@
+ /* NetHack may be freely redistributed.  See license for details. */
+ 
+ #include "hack.h"
++
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++/* A door line goes through the extensions' door_message hook, which may
++   reword it: ext_door_pline(x, y, action, command, <the line>). */
++#define DOOR_LINE(x, y, action, command, native, ...) do {             \
++        char ext_line_[BUFSZ];                                          \
++        Snprintf(ext_line_, sizeof ext_line_, __VA_ARGS__);             \
++        ext_door_pline((x), (y), (action), (command), ext_line_);      \
++    } while (0)
++#else
++#define DOOR_LINE(x, y, action, command, native, ...) native
++#endif
+ 
+ /* occupation callbacks */
+ staticfn int picklock(void);
+@@ -170,6 +182,10 @@
+         box->olocked = 0;
+         box->obroken = 1;
+         box->lknown = 1;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_module_object(box))
++            (void) ext_hook_object_used(box, "broken");
++#endif
+     } else { /* #force has destroyed this box (at <u.ux,u.uy>) */
+         struct obj *otmp;
+         struct monst *shkp = (*u.ushops && costly_spot(u.ux, u.uy))
+@@ -516,6 +532,11 @@
+                     /* note: for !autounlock, apply already did touch check */
+                     return PICKLOCK_DID_SOMETHING;
+                 }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++                if (ext_hook_pick_lock(pick == &dummypick ? 0 : pick, otmp,
++                                       u.ux, u.uy) == EXT_FALSE)
++                    return PICKLOCK_DID_NOTHING;
++#endif
+                 switch (picktyp) {
+                 case CREDIT_CARD:
+                     ch = ACURR(A_DEX) + 20 * Role_if(PM_ROGUE);
+@@ -633,6 +654,11 @@
+             /* note: for !autounlock, 'apply' already did touch check */
+             if (autounlock && !touch_artifact(pick, &gy.youmonst))
+                 return PICKLOCK_DID_SOMETHING;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            if (ext_hook_pick_lock(pick == &dummypick ? 0 : pick, 0, cc.x,
++                                   cc.y) == EXT_FALSE)
++                return PICKLOCK_DID_NOTHING;
++#endif
+ 
+             switch (picktyp) {
+             case CREDIT_CARD:
+@@ -854,7 +880,9 @@
+             pline("%s like something lootable over there.",
+                   Blind ? "Feels" : "Seems");
+         else
+-            You("%s no door there.", Blind ? "feel" : "see");
++            DOOR_LINE(cc.x, cc.y, "no_door", "open",
++                      You("%s no door there.", Blind ? "feel" : "see"),
++                      "You %s no door there.", Blind ? "feel" : "see");
+         return res;
+     }
+ 
+@@ -878,7 +906,11 @@
+             break;
+         }
+         set_msg_xy(cc.x, cc.y);
+-        pline("This door%s.", mesg);
++        DOOR_LINE(cc.x, cc.y, door->doormask == D_BROKEN ? "is_broken"
++                              : door->doormask == D_NODOOR ? "is_doorway"
++                              : door->doormask == D_ISOPEN ? "is_open"
++                              : "is_locked", "open",
++                  pline("This door%s.", mesg), "This door%s.", mesg);
+         if (locked && flags.autounlock) {
+             struct obj *unlocktool;
+ 
+@@ -902,14 +934,17 @@
+     }
+ 
+     if (verysmall(gy.youmonst.data)) {
+-        pline("You're too small to pull the door open.");
++        DOOR_LINE(cc.x, cc.y, "too_small", "open",
++                  pline("You're too small to pull the door open."),
++                  "You're too small to pull the door open.");
+         return res;
+     }
+ 
+     /* door is known to be CLOSED */
+     if (rnl(20) < (ACURRSTR + ACURR(A_DEX) + ACURR(A_CON)) / 3) {
+         set_msg_xy(cc.x, cc.y);
+-        pline_The("door opens.");
++        DOOR_LINE(cc.x, cc.y, "opened", "open", pline_The("door opens."),
++                  "The door opens.");
+         if (door->doormask & D_TRAPPED) {
+             b_trapped("door", FINGER);
+             door->doormask = D_NODOOR;
+@@ -922,7 +957,8 @@
+     } else {
+         exercise(A_STR, TRUE);
+         set_msg_xy(cc.x, cc.y);
+-        pline_The("door resists!");
++        DOOR_LINE(cc.x, cc.y, "resisted", "open", pline_The("door resists!"),
++                  "The door resists!");
+     }
+ 
+     return ECMD_TIME;
+@@ -1018,38 +1054,49 @@
+             There("is no obvious way to close the drawbridge.");
+         else {
+  nodoor:
+-            You("%s no door there.", Blind ? "feel" : "see");
++            DOOR_LINE(x, y, "no_door", "close",
++                      You("%s no door there.", Blind ? "feel" : "see"),
++                      "You %s no door there.", Blind ? "feel" : "see");
+         }
+         return res;
+     }
+ 
+     if (door->doormask == D_NODOOR) {
+-        pline("This doorway has no door.");
++        DOOR_LINE(x, y, "is_doorway", "close",
++                  pline("This doorway has no door."),
++                  "This doorway has no door.");
+         return res;
+     } else if (obstructed(x, y, FALSE)) {
+         return res;
+     } else if (door->doormask == D_BROKEN) {
+-        pline("This door is broken.");
++        DOOR_LINE(x, y, "is_broken", "close", pline("This door is broken."),
++                  "This door is broken.");
+         return res;
+     } else if (door->doormask & (D_CLOSED | D_LOCKED)) {
+-        pline("This door is already closed.");
++        DOOR_LINE(x, y, "is_closed", "close",
++                  pline("This door is already closed."),
++                  "This door is already closed.");
+         return res;
+     }
+ 
+     if (door->doormask == D_ISOPEN) {
+         if (verysmall(gy.youmonst.data) && !u.usteed) {
+-            pline("You're too small to push the door closed.");
++            DOOR_LINE(x, y, "too_small", "close",
++                      pline("You're too small to push the door closed."),
++                      "You're too small to push the door closed.");
+             return res;
+         }
+         if (u.usteed
+             || rn2(25) < (ACURRSTR + ACURR(A_DEX) + ACURR(A_CON)) / 3) {
+-            pline_The("door closes.");
++            DOOR_LINE(x, y, "closed", "close", pline_The("door closes."),
++                      "The door closes.");
+             door->doormask = D_CLOSED;
+             feel_newsym(x, y); /* the hero knows she closed it */
+             block_point(x, y); /* vision:  no longer see there */
+         } else {
+             exercise(A_STR, TRUE);
+-            pline_The("door resists!");
++            DOOR_LINE(x, y, "resisted", "close", pline_The("door resists!"),
++                      "The door resists!");
+         }
+     }
+ 
 diff --git a/src/mdlib.c b/src/mdlib.c
 --- a/src/mdlib.c
 +++ b/src/mdlib.c
@@ -494,6 +787,123 @@ diff --git a/src/mdlib.c b/src/mdlib.c
      opt_out_words(buf, &length);
      for (i = 0; i < SIZE(build_opts); i++) {
  #if !defined(MAKEDEFS_C) && defined(FOR_RUNTIME)
+diff --git a/src/mhitu.c b/src/mhitu.c
+--- a/src/mhitu.c
++++ b/src/mhitu.c
+@@ -789,6 +789,16 @@
+             || (gs.skipdrin && mattk->aatyp == AT_TENT
+                 && mattk->adtyp == AD_DRIN))
+             continue;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (mattk->aatyp != AT_NONE) {
++            int ext_answer = ext_hook_monster_attack_hero(mtmp, i + 1);
++
++            if (DEADMONSTER(mtmp))
++                return 1;
++            if (ext_answer == EXT_FALSE)
++                continue;
++        }
++#endif
+ 
+         switch (mattk->aatyp) {
+         case AT_CLAW: /* "hand to hand" attacks */
+diff --git a/src/mkmaze.c b/src/mkmaze.c
+--- a/src/mkmaze.c
++++ b/src/mkmaze.c
+@@ -452,6 +452,13 @@
+             } else
+                 return FALSE;
+         }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_land_by_teleds) { /* api.teleport() */
++            teleds(x, y, TELEDS_NO_FLAGS);
++            ext_landed = TRUE;
++            break;
++        }
++#endif
+         u_on_newpos(x, y);
+         break;
+     case LR_PORTAL:
+diff --git a/src/mon.c b/src/mon.c
+--- a/src/mon.c
++++ b/src/mon.c
+@@ -2008,6 +2008,10 @@
+ 
+     if (notake(mdat))
+         return 0; /* can't carry anything */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_fixed(otmp))
++        return 0; /* a module fixture */
++#endif
+ 
+     if (!can_touch_safely(mtmp, otmp))
+         return 0;
+@@ -2893,7 +2897,15 @@
+                       mon_nam(mtmp));
+             mtmp->mhp = 0;
+         }
++    }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    else if (ext_hook_monster_lifesave(mtmp) == EXT_TRUE) {
++        mtmp->mcanmove = 1;
++        mtmp->mfrozen = 0;
++        set_mon_min_mhpmax(mtmp, 10);
++        mtmp->mhp = mtmp->mhpmax;
+     }
++#endif
+ }
+ 
+ /* when a shape-shifted vampire is killed, it reverts to base form instead
+@@ -3427,6 +3439,9 @@
+         if (rxt)
+             pline("May %s %s in peace.", noit_mon_nam(mdef), rxt);
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_hook_monster_killed(mdef, "other");
++#endif
+     return;
+ }
+ 
+@@ -3738,6 +3753,9 @@
+ 
+     /* malign was already adjusted for u.ualign.type and randomization */
+     adjalign(mtmp->malign);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_hook_monster_killed(mtmp, "hero");
++#endif
+ 
+ #if 0  /* HARDFOUGHT-only at present */
+ #ifdef LIVELOG
+diff --git a/src/monmove.c b/src/monmove.c
+--- a/src/monmove.c
++++ b/src/monmove.c
+@@ -212,6 +212,10 @@
+     /* skip canspotmon() if occupation is Null */
+     boolean already_saw_mon = (chug && go.occupation) ? canspotmon(mtmp) : 0;
+     int rd = chug ? dochug(mtmp) : 0;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (chug)
++        ext_monster_after(mtmp);
++#endif
+ 
+     /*
+      * A similar check is in monster_nearby() in hack.c.
+@@ -695,6 +699,15 @@
+     struct obj *otmp;
+     boolean panicattk = FALSE;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    switch (ext_monster_before(mtmp)) {
++    case EXT_FALSE:
++        return 0; /* a module listener ran this monster's turn */
++    case EXT_TRUE:
++        return 1; /* it died */
++    }
++#endif
++
+     /*
+      * PHASE ONE: Pre-movement adjustments
+      */
 diff --git a/src/monst.c b/src/monst.c
 --- a/src/monst.c
 +++ b/src/monst.c
@@ -611,6 +1021,98 @@ diff --git a/src/pager.c b/src/pager.c
   didlook:
      if (looked) {
          struct permonst *pm = (struct permonst *) 0;
+diff --git a/src/pickup.c b/src/pickup.c
+--- a/src/pickup.c
++++ b/src/pickup.c
+@@ -1722,6 +1722,12 @@
+             xname(obj));
+         return -1;
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_fixed(obj)) { /* a module fixture */
++        pline("%s", ext_fixed(obj));
++        return -1;
++    }
++#endif
+     /* override weight consideration for loadstone picked up by anybody
+        and for boulder picked up by hero poly'd into a giant; override
+        availability of open inventory slot iff not already carrying one */
+@@ -1888,6 +1894,9 @@
+     if (uwep && uwep == obj)
+         gm.mrg_to_wielded = TRUE;
+     pickup_prinv(obj, count, "lifting");
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_hook_pickup(obj, count);
++#endif
+     if (obj->ghostly)
+         fix_ghostly_obj(obj);
+     gm.mrg_to_wielded = FALSE;
+@@ -3237,6 +3246,10 @@
+         gc.current_container = 0; /* avoid hanging on to stale pointer */
+     else
+         ga.abort_looting = TRUE;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (*objp && ext_module_object(*objp))
++        (void) ext_hook_object_used(*objp, "loot");
++#endif
+     return used;
+ }
+ 
+@@ -4116,6 +4129,10 @@
+     } else if (!allowempty && !Has_contents(box)) {
+         box->cknown = 1;
+         pline("%s is empty.", upstart(thesimpleoname(box)));
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_module_object(box))
++            (void) ext_hook_object_used(box, "loot");
++#endif
+         return TIPCHECK_EMPTY;
+ 
+     }
+diff --git a/src/potion.c b/src/potion.c
+--- a/src/potion.c
++++ b/src/potion.c
+@@ -2281,6 +2281,16 @@
+         return ECMD_CANCEL;
+     if (inaccessible_equipment(obj, "dip", FALSE))
+         return ECMD_OK;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_module_object(obj))
++        switch (ext_hook_object_used(obj, "dip")) {
++        case EXT_TRUE:
++            return ECMD_TIME;
++        case EXT_USED_UP:
++            useup(obj);
++            return ECMD_TIME;
++        }
++#endif
+ 
+     is_hands = (obj == &hands_obj);
+     shortestname = (is_hands || is_plural(obj) || pair_of(obj)) ? "them"
+diff --git a/src/read.c b/src/read.c
+--- a/src/read.c
++++ b/src/read.c
+@@ -606,6 +606,20 @@
+                            : (scroll->oclass == SCROLL_CLASS) ? "a scroll"
+                              : something);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (scroll->oclass == SPBOOK_CLASS && ext_module_object(scroll)) {
++        switch (ext_hook_object_used(scroll, "read")) {
++        case EXT_TRUE:
++            break;
++        case EXT_USED_UP:
++            useup(scroll);
++            break;
++        default:
++            pline("You have a strange feeling for a moment, then it passes.");
++        }
++        return ECMD_TIME;
++    }
++#endif
+     if (scroll->oclass == SPBOOK_CLASS) {
+         return study_book(scroll) ? ECMD_TIME : ECMD_OK;
+     }
 diff --git a/src/rnd.c b/src/rnd.c
 --- a/src/rnd.c
 +++ b/src/rnd.c
@@ -667,6 +1169,20 @@ diff --git a/src/role.c b/src/role.c
              pick4u = lowc(pick4u);
              if (pick4u == '\033' || pick4u == 'q') /* handle [q] */
                  goto setup_done;
+diff --git a/src/sounds.c b/src/sounds.c
+--- a/src/sounds.c
++++ b/src/sounds.c
+@@ -1407,6 +1407,10 @@
+               xresponse);
+         return ECMD_OK;
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_hook_chat(mtmp) == EXT_TRUE)
++        return ECMD_TIME; /* the module spoke */
++#endif
+     return domonnoise(mtmp);
+ }
+ 
 diff --git a/src/sp_lev.c b/src/sp_lev.c
 --- a/src/sp_lev.c
 +++ b/src/sp_lev.c
@@ -714,6 +1230,32 @@ diff --git a/src/sp_lev.c b/src/sp_lev.c
  
      nhl_push_obj(L, otmp);
  
+diff --git a/src/uhitm.c b/src/uhitm.c
+--- a/src/uhitm.c
++++ b/src/uhitm.c
+@@ -510,6 +510,10 @@
+         }
+     }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_hook_hero_attack(mtmp, "melee") == EXT_FALSE)
++        return TRUE; /* refused; the turn is spent */
++#endif
+     /* possibly set in attack_checks;
+        examined in known_hitum, called via hitum or hmonas below */
+     go.override_confirmation = FALSE;
+@@ -823,6 +827,11 @@
+ {
+     boolean result, anger_guards;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if ((thrown == HMON_THROWN || thrown == HMON_KICKED)
++        && ext_hook_hero_attack(mon, "projectile") == EXT_FALSE)
++        return TRUE; /* no damage */
++#endif
+     anger_guards = (mon->mpeaceful
+                     && (mon->ispriest || mon->isshk || is_watch(mon->data)));
+     result = hmon_hitmon(mon, obj, thrown, dieroll);
 diff --git a/src/version.c b/src/version.c
 --- a/src/version.c
 +++ b/src/version.c
@@ -728,6 +1270,32 @@ diff --git a/src/version.c b/src/version.c
  
      if (use_dlb) {
          f = dlb_fopen(OPTIONS_USED, "r");
+diff --git a/src/zap.c b/src/zap.c
+--- a/src/zap.c
++++ b/src/zap.c
+@@ -181,6 +181,10 @@
+          /* mon->mappearance for furniture contains one of those */     \
+          && is_cmap_door((monst)->mappearance)))
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_hook_hero_attack(mtmp, ext_magic_kind(otyp)) == EXT_FALSE)
++        return 0; /* the beam goes on */
++#endif
+     if (engulfing_u(mtmp))
+         reveal_invis = FALSE;
+ 
+@@ -4915,6 +4919,11 @@
+  buzzmonst:
+             gn.notonhead = (mon->mx != gb.bhitpos.x
+                             || mon->my != gb.bhitpos.y);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            if (mon != u.usteed && ext_ray_refused(mon, type))
++                ; /* the ray passes through */
++            else
++#endif
+             if (!forcemiss && zap_hit(find_mac(mon), spell_type)) {
+                 if (mon_reflects(mon, (char *) 0)) {
+                     if (cansee(mon->mx, mon->my)) {
 diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 --- a/sys/unix/unixmain.c
 +++ b/sys/unix/unixmain.c

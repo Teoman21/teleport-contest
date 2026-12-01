@@ -235,6 +235,15 @@ ext_version_line(void)
 /* ---- 2. loading ------------------------------------------------------- */
 
 boolean ext_loaded = FALSE;   /* the enabled modules are installed */
+boolean ext_exiting = FALSE;  /* nh_terminate() has begun */
+
+/* The game is ending: a hook that made the call that ended it (the hero
+   died inside api.hurtle, say) must never resume. */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_exiting(void)
+{
+    return ext_exiting;
+}
 
 /* newgame(), before anything is made; restore, before the save is read */
 void
@@ -610,21 +619,23 @@ level_by_id(const char *id)
     return -1;
 }
 
-/* The name the game prints for dungeon dnum (svd.dungeons[].dname keeps
-   "Sokoban", by which NetHack finds the branch). */
-const char *
-ext_dname(int dnum)
+/* init_dungeons(), once the branch is found by its name "Sokoban"
+   (sokoban_dnum): from here on the game names it by its displayName
+   wherever it prints a dungeon's name. */
+void
+ext_name_branch(void)
 {
-    if (ext_br.active && dnum == sokoban_dnum)
-        return ext_br.name;
-    return svd.dungeons[dnum].dname;
+    if (!ext_br.active)
+        return;
+    (void) strncpy(svd.dungeons[sokoban_dnum].dname, ext_br.name,
+                   sizeof svd.dungeons[sokoban_dnum].dname - 1);
 }
 
-/* Before a noun: "The Foo walls", "completed 2nd Foo level". */
+/* The branch's name before a noun: "The Foo walls", "2nd Foo level". */
 const char *
-ext_dname_noun(int dnum)
+ext_branch_noun(void)
 {
-    const char *s = ext_dname(dnum);
+    const char *s = ext_br.active ? ext_br.name : "Sokoban";
 
     return !strncmp(s, "The ", 4) ? s + 4 : s;
 }
@@ -750,6 +761,14 @@ ext_float_at(coordxy x, coordxy y)
     return yes;
 }
 
+/* a slide in progress (api.map.permuteRectangles) paints landmarks */
+static struct {
+    boolean on;
+    schar mark[COLNO][ROWNO]; /* 0: the square's own description rule,
+                                 1: no landmark, 2: the one given */
+    short sym[COLNO][ROWNO], color[COLNO][ROWNO];
+} slide;
+
 /* ---- 5. map descriptions ---------------------------------------------- */
 
 struct ext_desc {
@@ -842,6 +861,19 @@ ext_op_set_description(int x, int y, const char *text, int sym, int color)
     return changed;
 }
 
+static void
+set_symbol(glyph_info *gi, short sym, short color)
+{
+    if (sym > 0) {
+        gi->gm.sym.symidx = sym - 1 + SYM_OFF_P;
+        gi->ttychar = gs.showsyms[gi->gm.sym.symidx];
+    } else {
+        gi->ttychar = -sym;
+    }
+    if (color != NO_COLOR)
+        gi->gm.sym.color = color;
+}
+
 /* map_glyphinfo(): a described square shows its symbol while the glyph
    there is the square's own background */
 void
@@ -850,28 +882,23 @@ ext_desc_glyphinfo(coordxy x, coordxy y, int glyph, glyph_info *gi)
     struct ext_desc *d;
     int back;
 
-    if (!ext_ndescs || !isok(x, y) || !(d = desc_at(x, y)) || !d->sym)
+    if (!isok(x, y))
+        return;
+    if (slide.on && slide.mark[x][y]) { /* a landmark carried by a slide */
+        if (slide.mark[x][y] == 2)
+            set_symbol(gi, slide.sym[x][y], slide.color[x][y]);
+        return;
+    }
+    if (!ext_ndescs || !(d = desc_at(x, y)) || !d->sym)
         return;
     back = back_to_glyph(x, y);
     if (glyph != back
         && !(glyph == cmap_to_glyph(S_darkroom)
              && back == cmap_to_glyph(S_room)))
         return;
-    if (d->sym > 0) {
-        gi->gm.sym.symidx = d->sym - 1 + SYM_OFF_P;
-        gi->ttychar = gs.showsyms[gi->gm.sym.symidx];
-    } else {
-        gi->ttychar = -d->sym;
-    }
-    if (d->color != NO_COLOR)
-        gi->gm.sym.color = d->color;
+    set_symbol(gi, d->sym, d->color);
 }
 
-/* reflection overlays (api.map.reflect) are transient */
-void
-ext_clear_reflections(void)
-{
-}
 
 /* farlook: the text in place of a map symbol's explanation */
 const char *
@@ -902,8 +929,9 @@ ext_state_put(int module, const char *json)
 
 /* ---- 7. views --------------------------------------------------------- */
 
+/* an ObjectView; quantity < 0 is the object's own */
 static void
-put_object(struct obj *o)
+put_object_n(struct obj *o, long quantity)
 {
     struct ext_otype *t = ext_otype(o->otyp);
     char cls[2];
@@ -913,7 +941,7 @@ put_object(struct obj *o)
     jkey("oid", TRUE), jint(o->o_id);
     JSTR("id", OBJ_NAME(objects[o->otyp]));
     JSTR("type", t ? t->id : OBJ_NAME(objects[o->otyp]));
-    JINT("quantity", o->quan);
+    JINT("quantity", quantity < 0 ? o->quan : quantity);
     JSTR("class", cls);
     JSTR("material", materialnm[objects[o->otyp].oc_material]);
     JSTR("called", has_oname(o) ? ONAME(o) : (char *) 0);
@@ -922,6 +950,12 @@ put_object(struct obj *o)
     JBOOL("locked", o->olocked);
     JBOOL("broken", o->obroken);
     jput("}");
+}
+
+static void
+put_object(struct obj *o)
+{
+    put_object_n(o, -1L);
 }
 
 static const char *
@@ -1348,4 +1382,1594 @@ ext_op_passage(const char *text)
     free(buf);
     display_nhwindow(win, FALSE);
     destroy_nhwindow(win);
+}
+
+/* ---- 11. monsters by id --------------------------------------------- */
+
+/* a live monster on this level by m_id */
+static struct monst *
+monster_by_id(unsigned mid)
+{
+    struct monst *m;
+
+    for (m = fmon; m; m = m->nmon)
+        if (!DEADMONSTER(m) && m->m_id == mid)
+            return m;
+    return 0;
+}
+
+/* ... and one of the module types */
+static struct monst *
+module_monster(unsigned mid)
+{
+    struct monst *m = monster_by_id(mid);
+
+    return (m && ext_mtype(monsndx(m->data))) ? m : 0;
+}
+
+/* api.monster.current(mid): the view plus hit points */
+EMSCRIPTEN_KEEPALIVE const char *
+ext_op_monster_current(int mid)
+{
+    struct monst *m = module_monster(mid);
+
+    jreset();
+    if (!m) {
+        jput("null");
+        return jbuf;
+    }
+    put_monster(m);
+    jlen--, jbuf[jlen] = 0;
+    JINT("hp", m->mhp);
+    JINT("max_hp", m->mhpmax);
+    jput("}");
+    return jbuf;
+}
+
+/* ---- 12. api.map.permuteRectangles ----------------------------------- */
+
+/* Rectangles of equal size trade places: rectangle i goes to where
+   rectangle order[i] - 1 was.  Everything on them moves with them; the
+   slide is drawn first (API.md, "Drawing the frames"). */
+
+struct cell_img {
+    int glyph;           /* the glyph displayed there */
+    schar mark;          /* 1: the landmark below is drawn over it */
+    short sym, color;
+};
+
+static boolean
+open_ground(int glyph)
+{
+    int c;
+
+    if (!glyph_is_cmap(glyph))
+        return FALSE;
+    c = glyph_to_cmap(glyph);
+    return c == S_stone || c == S_room || c == S_darkroom || c == S_corr
+           || c == S_litcorr;
+}
+
+/* paint one cell of an image (or nothing's landmark) at (x, y) */
+static void
+paint(coordxy x, coordxy y, const struct cell_img *c)
+{
+    if (!isok(x, y))
+        return;
+    slide.mark[x][y] = c->mark ? 2 : 1;
+    slide.sym[x][y] = c->sym;
+    slide.color[x][y] = c->color;
+    show_glyph(x, y, c->glyph);
+}
+
+/* a square back as the map remembers it */
+static void
+paint_remembered(coordxy x, coordxy y)
+{
+    if (!isok(x, y))
+        return;
+    slide.mark[x][y] = 0;
+    show_glyph(x, y, levl[x][y].glyph);
+}
+
+/* where an image is drawn after frame k of nframes */
+static int
+slide_offset(int d, int k, int nframes, int step, int nweights,
+             const int *weights)
+{
+    long p = 0, t = 0;
+    int i, a = d < 0 ? -d : d;
+
+    if (nweights) {
+        for (i = 0; i < nweights; i++) {
+            t += weights[i];
+            if (i < k)
+                p += weights[i];
+        }
+        a = (int) ((a * p * 2 + t) / (2 * t));
+    } else {
+        a = min(a, k * step);
+    }
+    return d < 0 ? -a : a;
+}
+
+static boolean
+rect_has(const int *r, coordxy x, coordxy y)
+{
+    return x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+}
+
+/* a structure that a moving rectangle would cut in two */
+static boolean
+cut_by(const int *r, int lx, int ly, int hx, int hy)
+{
+    boolean meets = hx >= r[0] && lx < r[0] + r[2] && hy >= r[1]
+                    && ly < r[1] + r[3];
+    boolean inside = lx >= r[0] && hx < r[0] + r[2] && ly >= r[1]
+                     && hy < r[1] + r[3];
+
+    return meets && !inside;
+}
+
+#define PERMUTE_OK 0
+#define SPLIT_ROOM 1
+#define SPLIT_ARRIVAL 2
+#define SPLIT_WORM 3
+#define SPLIT_TRAP 4
+#define SPLIT_PIT 5
+#define SPLIT_DRAWBRIDGE 6
+
+static int
+permute_refusal(int n, const int *r, const int *order)
+{
+    int i, k;
+    struct monst *m;
+    struct trap *t;
+
+    for (i = 0; i < n; i++) {
+        const int *ri = &r[4 * i];
+
+        if (order[i] - 1 == i)
+            continue;
+        for (k = 0; k < svn.nroom; k++)
+            if (cut_by(ri, svr.rooms[k].lx - 1, svr.rooms[k].ly - 1,
+                       svr.rooms[k].hx + 1, svr.rooms[k].hy + 1))
+                return SPLIT_ROOM;
+        if (cut_by(ri, svu.updest.lx, svu.updest.ly, svu.updest.hx,
+                   svu.updest.hy)
+            || cut_by(ri, svd.dndest.lx, svd.dndest.ly, svd.dndest.hx,
+                      svd.dndest.hy))
+            return SPLIT_ARRIVAL;
+        for (m = fmon; m; m = m->nmon)
+            if (!DEADMONSTER(m) && m->wormno && rect_has(ri, m->mx, m->my))
+                return SPLIT_WORM;
+        for (t = gf.ftrap; t; t = t->ntrap) {
+            if (rect_has(ri, t->tx, t->ty)
+                && ((t->launch.x && !rect_has(ri, t->launch.x, t->launch.y))
+                    || (t->teledest.x
+                        && !rect_has(ri, t->teledest.x, t->teledest.y))))
+                return SPLIT_TRAP;
+        }
+        if (u.utrap && u.utraptype == TT_PIT && rect_has(ri, u.ux, u.uy)
+            && !rect_has(ri, u.ux0, u.uy0))
+            ; /* the pit goes with the hero */
+        for (coordxy x = ri[0]; x < ri[0] + ri[2]; x++)
+            for (coordxy y = ri[1]; y < ri[1] + ri[3]; y++)
+                if (isok(x, y) && (IS_DRAWBRIDGE(levl[x][y].typ)
+                                   || is_drawbridge_wall(x, y) >= 0))
+                    return SPLIT_DRAWBRIDGE;
+    }
+    return PERMUTE_OK;
+}
+
+/* Where square (x, y) goes: into the destination of the moving rectangle
+   that holds it, or nowhere. */
+static int perm_n;
+static const int *perm_r, *perm_order;
+
+static boolean
+moved_to(coordxy x, coordxy y, coordxy *nx, coordxy *ny)
+{
+    int i;
+
+    for (i = 0; i < perm_n; i++) {
+        const int *ri = &perm_r[4 * i], *rd = &perm_r[4 * (perm_order[i] - 1)];
+
+        if (perm_order[i] - 1 != i && rect_has(ri, x, y)) {
+            *nx = x + rd[0] - ri[0], *ny = y + rd[1] - ri[1];
+            return TRUE;
+        }
+    }
+    *nx = x, *ny = y;
+    return FALSE;
+}
+
+#define MOVE_XY(X, Y) do { coordxy nx_, ny_;                          \
+        if (moved_to((X), (Y), &nx_, &ny_)) (X) = nx_, (Y) = ny_; } while (0)
+
+/* a rectangle (room, zone) moves when one moving rectangle holds it */
+static void
+move_box(coordxy *lx, coordxy *ly, coordxy *hx, coordxy *hy)
+{
+    coordxy nx, ny, mx, my;
+
+    if (moved_to(*lx, *ly, &nx, &ny) && moved_to(*hx, *hy, &mx, &my)
+        && mx - nx == *hx - *lx && my - ny == *hy - *ly)
+        *lx = nx, *ly = ny, *hx = mx, *hy = my;
+}
+
+static void
+commit_permutation(int n, const int *r, const int *order)
+{
+    int k, cells = COLNO * ROWNO;
+    struct {
+        coordxy x, y;
+        struct rm loc;
+        schar seen;
+        struct obj *pile;
+        struct monst *mon;
+    } *sq;
+    int nsq = 0;
+    coordxy x, y, nx, ny;
+    struct obj *o, *next;
+    struct trap *t;
+    struct engr *e;
+    stairway *st;
+    struct exclusion_zone *z;
+    struct ext_desc *d;
+
+    perm_n = n, perm_r = r, perm_order = order;
+    sq = alloc(cells * sizeof *sq);
+    /* take every moving square up ... */
+    for (x = 1; x < COLNO; x++)
+        for (y = 0; y < ROWNO; y++) {
+            if (!moved_to(x, y, &nx, &ny))
+                continue;
+            sq[nsq].x = x, sq[nsq].y = y;
+            sq[nsq].loc = levl[x][y];
+            sq[nsq].seen = svl.lastseentyp[x][y];
+            sq[nsq].pile = 0;
+            for (o = svl.level.objects[x][y]; o; o = next) {
+                next = o->nexthere;
+                remove_object(o);
+                o->nexthere = sq[nsq].pile; /* bottom of the pile first */
+                sq[nsq].pile = o;
+            }
+            if ((sq[nsq].mon = m_at(x, y)) != 0)
+                remove_monster(x, y);
+            nsq++;
+        }
+    /* ... and set it down where it goes */
+    for (k = 0; k < nsq; k++) {
+        (void) moved_to(sq[k].x, sq[k].y, &nx, &ny);
+        levl[nx][ny] = sq[k].loc;
+        svl.lastseentyp[nx][ny] = sq[k].seen;
+        for (o = sq[k].pile; o; o = next) {
+            next = o->nexthere;
+            place_object(o, nx, ny);
+        }
+        if (sq[k].mon)
+            place_monster(sq[k].mon, nx, ny);
+    }
+    free(sq);
+    /* everything else that holds a position */
+    if (moved_to(u.ux, u.uy, &nx, &ny)) {
+        u.ux = nx, u.uy = ny;
+        u.ux0 = u.ux, u.uy0 = u.uy;
+    }
+    for (t = gf.ftrap; t; t = t->ntrap) {
+        MOVE_XY(t->tx, t->ty);
+        if (t->launch.x)
+            MOVE_XY(t->launch.x, t->launch.y);
+        if (t->teledest.x)
+            MOVE_XY(t->teledest.x, t->teledest.y);
+    }
+    for (e = head_engr; e; e = e->nxt_engr)
+        MOVE_XY(e->engr_x, e->engr_y);
+    for (st = gs.stairs; st; st = st->next)
+        MOVE_XY(st->sx, st->sy);
+    for (k = 0; k < gd.doorindex; k++)
+        MOVE_XY(svd.doors[k].x, svd.doors[k].y);
+    for (d = descs; d; d = d->next)
+        if (on_level(&d->lev, &u.uz))
+            MOVE_XY(d->x, d->y);
+    for (k = 0; k < svn.nroom; k++)
+        move_box(&svr.rooms[k].lx, &svr.rooms[k].ly, &svr.rooms[k].hx,
+                 &svr.rooms[k].hy);
+    for (z = sve.exclusion_zones; z; z = z->next)
+        move_box(&z->lx, &z->ly, &z->hx, &z->hy);
+}
+
+static void
+capture_cell(coordxy x, coordxy y, struct cell_img *c)
+{
+    struct ext_desc *d = ext_ndescs ? desc_at(x, y) : 0;
+    int back = back_to_glyph(x, y);
+
+    c->glyph = glyph_at(x, y);
+    c->mark = d && d->sym
+              && (c->glyph == back
+                  || (c->glyph == cmap_to_glyph(S_darkroom)
+                      && back == cmap_to_glyph(S_room)));
+    c->sym = c->mark ? d->sym : 0;
+    c->color = c->mark ? d->color : NO_COLOR;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_permute(int n, const int *r, const int *order, int step, int nweights,
+               const int *weights)
+{
+    int w = r[2], h = r[3], i, j, k, pass, nframes = 0, reason, hero = -1;
+    struct cell_img *img;
+    schar *kind;          /* per rectangle: 0 none, 1 static, 2 sliding */
+    int *px, *py;         /* where each sliding image was last drawn */
+    static const struct cell_img stone = { 0, 0, 0, NO_COLOR };
+    struct cell_img blank = stone;
+
+    if ((reason = permute_refusal(n, r, order)) != PERMUTE_OK)
+        return reason;
+    img = (struct cell_img *) alloc(n * w * h * sizeof *img);
+    kind = (schar *) alloc(n);
+    px = (int *) alloc(n * sizeof *px);
+    py = (int *) alloc(n * sizeof *py);
+    blank.glyph = cmap_to_glyph(S_stone);
+    for (i = 0; i < n; i++) {
+        const int *ri = &r[4 * i];
+        boolean terrain = FALSE, ground = TRUE, has_hero = FALSE;
+        coordxy dx, dy;
+
+        kind[i] = 0;
+        px[i] = ri[0], py[i] = ri[1];
+        if (order[i] - 1 == i)
+            continue;
+        for (dx = 0; dx < w; dx++)
+            for (dy = 0; dy < h; dy++) {
+                coordxy x = ri[0] + dx, y = ri[1] + dy;
+                struct cell_img *c = &img[(i * w + dx) * h + dy];
+
+                capture_cell(x, y, c);
+                if (levl[x][y].typ != STONE)
+                    terrain = TRUE;
+                if (!open_ground(c->glyph))
+                    ground = FALSE;
+                if (u.ux == x && u.uy == y)
+                    has_hero = TRUE;
+            }
+        if (!terrain)
+            continue;
+        kind[i] = (ground && !has_hero) ? 1 : 2;
+        if (has_hero)
+            hero = i;
+        if (nweights) {
+            nframes = nweights;
+        } else {
+            const int *rd = &r[4 * (order[i] - 1)];
+            int far = max(abs(rd[0] - ri[0]), abs(rd[1] - ri[1]));
+
+            nframes = max(nframes, (far + step - 1) / step);
+        }
+    }
+    for (i = 0; i < n && !kind[i]; i++)
+        ;
+    if (i < n) {
+        display_nhwindow(WIN_MESSAGE, FALSE);
+        (void) memset(&slide, 0, sizeof slide);
+        slide.on = TRUE;
+        for (k = 1; k <= nframes; k++) {
+            /* 1: clear the sliding images where they were drawn */
+            for (i = 0; i < n; i++) {
+                coordxy dx, dy;
+
+                if (kind[i] != 2)
+                    continue;
+                for (dx = 0; dx < w; dx++)
+                    for (dy = 0; dy < h; dy++) {
+                        coordxy x = px[i] + dx, y = py[i] + dy;
+                        const struct cell_img *land = 0;
+                        boolean footprint = FALSE;
+
+                        for (j = 0; j < n; j++) {
+                            const int *rj = &r[4 * j];
+
+                            if (kind[j] && rect_has(rj, x, y))
+                                footprint = TRUE;
+                        }
+                        if (!footprint) {
+                            paint_remembered(x, y);
+                            continue;
+                        }
+                        /* the image that lands on (x, y) */
+                        for (j = 0; j < n; j++) {
+                            const int *rd = &r[4 * (order[j] - 1)];
+
+                            if (kind[j] && order[j] - 1 != j && rect_has(rd, x, y))
+                                land = &img[(j * w + x - rd[0]) * h + y - rd[1]];
+                        }
+                        paint(x, y, land && open_ground(land->glyph) ? land
+                                                                     : &blank);
+                    }
+            }
+            /* 2: open ground that slides, at both ends */
+            for (i = 0; i < n; i++) {
+                const int *ri = &r[4 * i], *rd = &r[4 * (order[i] - 1)];
+                coordxy dx, dy;
+
+                if (kind[i] != 1)
+                    continue;
+                for (dx = 0; dx < w; dx++)
+                    for (dy = 0; dy < h; dy++) {
+                        const struct cell_img *c = &img[(i * w + dx) * h + dy];
+
+                        paint(ri[0] + dx, ri[1] + dy, c);
+                        paint(rd[0] + dx, rd[1] + dy, c);
+                    }
+            }
+            /* 3: the rest at this frame's place: open ground, then the
+               other cells; the hero's image last in each pass */
+            for (i = 0; i < n; i++) {
+                const int *ri = &r[4 * i], *rd = &r[4 * (order[i] - 1)];
+
+                if (kind[i] != 2)
+                    continue;
+                px[i] = ri[0] + slide_offset(rd[0] - ri[0], k, nframes, step,
+                                             nweights, weights);
+                py[i] = ri[1] + slide_offset(rd[1] - ri[1], k, nframes, step,
+                                             nweights, weights);
+            }
+            for (pass = 0; pass < 2; pass++)
+                for (j = 0; j <= n; j++) {
+                    coordxy dx, dy;
+
+                    i = (j < n) ? j : hero;
+                    if (i < 0 || kind[i] != 2 || (j < n && i == hero))
+                        continue;
+                    for (dx = 0; dx < w; dx++)
+                        for (dy = 0; dy < h; dy++) {
+                            const struct cell_img *c = &img[(i * w + dx) * h + dy];
+
+                            if (open_ground(c->glyph) == (pass == 0))
+                                paint(px[i] + dx, py[i] + dy, c);
+                        }
+                }
+            flush_screen(1);
+            nh_delay_output();
+        }
+        slide.on = FALSE;
+    }
+    free(img), free(kind), free(px), free(py);
+    vision_recalc(2);
+    commit_permutation(n, r, order);
+    fix_wall_spines(1, 0, COLNO - 1, ROWNO - 1);
+    set_wall_state();
+    vision_reset();
+    docrt();
+    return PERMUTE_OK;
+}
+
+/* ---- 13. reflections (api.map.reflect) --------------------------------- */
+
+#define EXT_MAX_REFLECTIONS 16
+static struct reflection {
+    coordxy sx, sy, tx, ty;
+} reflections[EXT_MAX_REFLECTIONS];
+static int nreflections = 0;
+
+/* what the overlay at (tx, ty) shows, or NO_GLYPH */
+static int
+reflected_glyph(struct reflection *rf)
+{
+    struct monst *m;
+    struct obj *o;
+
+    if (u.ux == rf->sx && u.uy == rf->sy)
+        return hero_glyph;
+    if ((m = m_at(rf->sx, rf->sy)) != 0)
+        return mon_to_glyph(m, rn2_on_display_rng);
+    if ((o = svl.level.objects[rf->sx][rf->sy]) != 0)
+        return obj_to_glyph(o, rn2_on_display_rng);
+    return NO_GLYPH;
+}
+
+static void
+show_reflection(struct reflection *rf)
+{
+    int g = reflected_glyph(rf);
+
+    if (g != NO_GLYPH)
+        show_glyph(rf->tx, rf->ty, g);
+}
+
+/* flush_screen(): overlays are recomputed on every flush */
+void
+ext_refresh_reflections(void)
+{
+    int i;
+
+    for (i = 0; i < nreflections; i++)
+        show_reflection(&reflections[i]);
+}
+
+/* goto_level(), after level_leave: the overlays are transient */
+void
+ext_clear_reflections(void)
+{
+    nreflections = 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_reflect(int sx, int sy, int tx, int ty)
+{
+    int i;
+
+    for (i = 0; i < nreflections; i++)
+        if (reflections[i].tx == tx && reflections[i].ty == ty)
+            break;
+    if (i == nreflections) {
+        if (nreflections >= EXT_MAX_REFLECTIONS)
+            return 0;
+        nreflections++;
+    }
+    reflections[i].sx = sx, reflections[i].sy = sy;
+    reflections[i].tx = tx, reflections[i].ty = ty;
+    if (reflected_glyph(&reflections[i]) == NO_GLYPH) {
+        newsym(tx, ty);
+        return 0;
+    }
+    show_reflection(&reflections[i]);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_unreflect(int tx, int ty)
+{
+    int i;
+
+    for (i = 0; i < nreflections; i++)
+        if (reflections[i].tx == tx && reflections[i].ty == ty) {
+            reflections[i] = reflections[--nreflections];
+            break;
+        }
+    newsym(tx, ty);
+    return 1;
+}
+
+/* ---- 14. objects by id ------------------------------------------------- */
+
+static struct obj *
+find_in(struct obj *chain, unsigned oid)
+{
+    struct obj *o, *found;
+
+    for (o = chain; o; o = o->nobj) {
+        if (o->o_id == oid)
+            return o;
+        if (Has_contents(o) && (found = find_in(o->cobj, oid)) != 0)
+            return found;
+    }
+    return 0;
+}
+
+/* Where an object is, for the operations that reach it:
+   1 hero's pack, 2 floor here, 3 buried here, 4 a monster's pack here
+   (each at any depth inside containers). */
+static struct obj *
+find_object(unsigned oid, int *where, struct monst **owner)
+{
+    struct obj *o;
+    struct monst *m;
+
+    if ((o = find_in(gi.invent, oid)) != 0)
+        return *where = 1, o;
+    if ((o = find_in(fobj, oid)) != 0)
+        return *where = 2, o;
+    if ((o = find_in(svl.level.buriedobjlist, oid)) != 0)
+        return *where = 3, o;
+    for (m = fmon; m; m = m->nmon)
+        if (!DEADMONSTER(m) && (o = find_in(m->minvent, oid)) != 0) {
+            if (owner)
+                *owner = m;
+            return *where = 4, o;
+        }
+    return *where = 0, (struct obj *) 0;
+}
+
+/* After something left container `box`: the containers around it weigh
+   what they now hold.  Returns the outermost one. */
+static struct obj *
+reweigh_from(struct obj *box)
+{
+    for (;;) {
+        box->owt = weight(box);
+        if (box->where != OBJ_CONTAINED)
+            return box;
+        box = box->ocontainer;
+    }
+}
+
+/* the outermost object holding o (o itself when not contained) */
+static struct obj *
+outermost(struct obj *o)
+{
+    while (o->where == OBJ_CONTAINED)
+        o = o->ocontainer;
+    return o;
+}
+
+static int
+objtype_by_name(const char *id)
+{
+    int otyp = ext_object_by_id(id);
+
+    return otyp >= 0 ? otyp : ext_find_native_object(id);
+}
+
+/* buc: 1 blessed, -1 cursed, 0 uncursed, other: as made */
+static void
+set_buc(struct obj *o, int buc)
+{
+    if (buc == 1)
+        bless(o);
+    else if (buc == -1)
+        curse(o);
+    else if (buc == 0)
+        uncurse(o);
+}
+
+/* ---- 15. operations on objects --------------------------------------- */
+
+static int
+artifact_by_id(const char *id)
+{
+    int i;
+
+    for (i = 0; i < ext_narts; i++)
+        if (!strcmp(ext_atypes[i].id, id))
+            return i;
+    return -1;
+}
+
+
+/* api.createObject; spe/quantity -1 and buc 2 leave them as made */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_create_object(const char *id, const char *artifact, int quantity,
+                     int spe, int buc, int x, int y, int at)
+{
+    int otyp = objtype_by_name(id), a = *artifact ? artifact_by_id(artifact) : -1;
+    struct obj *o;
+
+    jreset();
+    if (otyp < 0 || (*artifact && a < 0))
+        return -1;
+    o = mksobj(otyp, FALSE, FALSE);
+    if (quantity > 0)
+        o->quan = quantity;
+    if (spe != -1000)
+        o->spe = spe;
+    set_buc(o, buc);
+    if (a >= 0) {
+        int artinum = ext_atypes[a].artinum;
+
+        if (exist_artifact(otyp, artiname(artinum))
+            && !ext_artifact_kept(artinum)) {
+            obfree(o, (struct obj *) 0);
+            jput("null");
+            return 0;
+        }
+        o = oname(o, artiname(artinum), ONAME_LEVEL_DEF | ONAME_KNOW_ARTI);
+        o->dknown = o->known = o->rknown = 1;
+        discover_artifact(artinum);
+        if (ext_atypes[a].identified) {
+            boolean b = o->bknown;
+
+            fully_identify_obj(o);
+            o->bknown = b;
+        }
+    }
+    o->owt = weight(o);
+    if (at) {
+        place_object(o, x, y);
+        newsym(x, y);
+    } else {
+        o = hold_another_object(o, "Oops!  %s out of your grasp!",
+                                The(aobjnam(o, "slip")), (const char *) 0);
+    }
+    if (o)
+        put_object(o);
+    else
+        jput("null");
+    return 0;
+}
+
+/* api.setLock: lock 0 locked, 1 unlocked, 2 broken; known -1 unchanged */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_set_lock(int oid, int lock, int known)
+{
+    int where;
+    struct obj *o = find_object(oid, &where, 0), *top;
+    struct ext_otype *t = o ? ext_otype(o->otyp) : 0;
+
+    if (!o || !t || !Is_box(o))
+        return 0;
+    o->olocked = (lock == 0);
+    o->obroken = (lock == 2);
+    if (known >= 0)
+        o->lknown = known;
+    top = outermost(o);
+    if (top->where == OBJ_INVENT)
+        update_inventory();
+    else if (top->where == OBJ_FLOOR)
+        newsym(top->ox, top->oy);
+    return 1;
+}
+
+/* api.markPrize: the branch's prize, as des.object's achievement */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_mark_prize(int oid)
+{
+    int where, i;
+    struct obj *o = find_object(oid, &where, 0);
+
+    if (!o || !ext_br.active || svc.context.achieveo.soko_prize_oid)
+        return 0;
+    for (i = 0; u.uachieved[i]; i++)
+        if (u.uachieved[i] == ACH_SOKO_PRIZE)
+            return 0;
+    svc.context.achieveo.soko_prize_oid = o->o_id;
+    svc.context.achieveo.soko_prize_otyp = o->otyp;
+    o->nomerge = 1;
+    return 1;
+}
+
+
+/* api.consume: one of the object, wherever the hero can reach it */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_consume(int oid)
+{
+    int where;
+    struct obj *o = find_object(oid, &where, 0), *box, *one;
+
+    if (!o || (where != 1 && where != 2))
+        return 0;
+    if (o->where == OBJ_INVENT && (o->owornmask & ~(W_WEP | W_SWAPWEP
+                                                   | W_QUIVER)))
+        return 0; /* worn */
+    if (o->oartifact && artifact_id(o->oartifact))
+        ext_artifact_keep(o->oartifact);
+    if (o->where == OBJ_INVENT) {
+        useup(o);
+    } else if (o->where == OBJ_FLOOR) {
+        useupf(o, 1L);
+    } else { /* inside a container, at any depth */
+        box = o->ocontainer;
+        one = (o->quan > 1L) ? splitobj(o, 1L) : o;
+        obj_extract_self(one);
+        obfree(one, (struct obj *) 0);
+        if (reweigh_from(box)->where == OBJ_INVENT)
+            update_inventory();
+    }
+    return 1;
+}
+
+/* api.moveObject: a floor stack to open ground */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_move_object(int oid, int x, int y)
+{
+    struct obj *o;
+    coordxy ox, oy;
+
+    for (o = fobj; o; o = o->nobj)
+        if (o->o_id == (unsigned) oid)
+            break;
+    if (!o || o->otyp == BOULDER || o == uball || o == uchain
+        || !isok(x, y) || !ACCESSIBLE(levl[x][y].typ))
+        return 0;
+    ox = o->ox, oy = o->oy;
+    obj_extract_self(o);
+    place_object(o, x, y);
+    newsym(ox, oy);
+    newsym(x, y);
+    return 1;
+}
+
+static boolean
+level_place(const char *id, d_level *lev)
+{
+    int i = level_by_id(id), dnum, dlevel;
+
+    if (i >= 0) {
+        lev->dnum = sokoban_dnum;
+        lev->dlevel = ext_br.nlevels - i;
+        return TRUE;
+    }
+    if (sscanf(id, "dungeon:%d:%d", &dnum, &dlevel) == 2 && dnum >= 0
+        && dnum < svn.n_dgns && dlevel >= 1
+        && dlevel <= svd.dungeons[dnum].num_dunlevs) {
+        lev->dnum = dnum, lev->dlevel = dlevel;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* api.sendObject: as a trap door ships it (MIGR_RANDOM | MIGR_NOBREAK) */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_send_object(int oid, const char *levelid)
+{
+    int where;
+    struct obj *o = find_object(oid, &where, 0), *top, *box;
+    d_level lev;
+
+    if (!level_place(levelid, &lev) || level_by_id(levelid) < 0)
+        return -1;
+    if (on_level(&lev, &u.uz) || !o || where != 2)
+        return 0;
+    top = outermost(o);
+    box = (o->where == OBJ_CONTAINED) ? o->ocontainer : 0;
+    obj_extract_self(o);
+    if (box)
+        (void) reweigh_from(box);
+    newsym(top->ox, top->oy);
+    add_to_migration(o);
+    o->ox = lev.dnum;
+    o->oy = lev.dlevel;
+    o->owornmask = (long) (MIGR_RANDOM | MIGR_NOBREAK);
+    return 1;
+}
+
+/* ---- 16. moving the hero and monsters --------------------------------- */
+
+EMSCRIPTEN_KEEPALIVE void
+ext_op_hurtle(int dx, int dy, int range)
+{
+    hurtle(dx, dy, range, FALSE);
+}
+
+boolean ext_land_by_teleds = FALSE;   /* put_lregion_here() lands by teleds */
+boolean ext_landed = FALSE;
+
+/* api.teleport(x, y) (at 1) or api.teleport() */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_teleport(int at, int x, int y)
+{
+    if (at) {
+        if (!isok(x, y) || m_at(x, y)
+            || !(ACCESSIBLE(levl[x][y].typ) || ext_float_at(x, y)))
+            return 0;
+        teleds(x, y, TELEDS_NO_FLAGS);
+        return 1;
+    }
+    ext_land_by_teleds = TRUE;
+    ext_landed = FALSE;
+    place_lregion(svu.updest.lx, svu.updest.ly, svu.updest.hx, svu.updest.hy,
+                  svu.updest.nlx, svu.updest.nly, svu.updest.nhx,
+                  svu.updest.nhy, LR_UPTELE, (d_level *) 0);
+    ext_land_by_teleds = FALSE;
+    return ext_landed;
+}
+
+/* api.transfer: the landing square applied after goto_level */
+static struct {
+    boolean pending;
+    coordxy x, y;
+} transfer_at;
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_transfer(const char *levelid, const char *message, int at, int x,
+                int y)
+{
+    d_level lev;
+
+    if (!level_place(levelid, &lev) || on_level(&lev, &u.uz))
+        return -1;
+    if (u.utotype)
+        return 0;
+    schedule_goto(&lev, UTOTYPE_NONE, (char *) 0, *message ? message : 0);
+    transfer_at.pending = at;
+    transfer_at.x = x, transfer_at.y = y;
+    return 1;
+}
+
+/* deferred_goto(), after goto_level() */
+void
+ext_transfer_landing(void)
+{
+    coord cc;
+    coordxy x = transfer_at.x, y = transfer_at.y, ox = u.ux, oy = u.uy;
+
+    if (!transfer_at.pending)
+        return;
+    transfer_at.pending = FALSE;
+    if (!isok(x, y) || m_at(x, y)
+        || !(ACCESSIBLE(levl[x][y].typ) || ext_float_at(x, y))) {
+        if (!enexto(&cc, x, y, (struct permonst *) 0)) {
+            impossible("extension hero transfer could not use its requested landing");
+            return;
+        }
+        x = cc.x, y = cc.y;
+    }
+    u_on_newpos(x, y);
+    newsym(ox, oy);
+    newsym(x, y);
+    gv.vision_full_recalc = 1;
+    vision_recalc(0);
+}
+
+/* api.step: one square toward (x, y), no RNG */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_step(int mid, int x, int y)
+{
+    struct monst *m = monster_by_id(mid);
+    coordxy mx, my, nx, ny, bx = 0, by = 0;
+    int dx, dy, best;
+
+    if (!m || m->wormno || m->mtrapped || m == u.usteed || m == u.ustuck)
+        return 0;
+    mx = m->mx, my = m->my;
+    best = dist2(mx, my, x, y);
+    for (dy = -1; dy <= 1; dy++)
+        for (dx = -1; dx <= 1; dx++) {
+            int d;
+
+            nx = mx + dx, ny = my + dy;
+            if ((!dx && !dy) || !isok(nx, ny) || !goodpos(nx, ny, m, 0))
+                continue;
+            if (dx && dy && (IS_DOOR(levl[mx][my].typ)
+                             || IS_DOOR(levl[nx][ny].typ)))
+                continue;
+            if ((d = dist2(nx, ny, x, y)) >= best)
+                continue;
+            best = d, bx = nx, by = ny;
+        }
+    if (!bx)
+        return 0;
+    remove_monster(mx, my);
+    place_monster(m, bx, by);
+    newsym(mx, my);
+    newsym(bx, by);
+    return 1;
+}
+
+/* api.shove: exactly to (x, y), as rloc_to() relocates a monster */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_shove(int mid, int x, int y)
+{
+    struct monst *m = monster_by_id(mid);
+
+    if (!m || m->wormno || m->mtrapped || m == u.usteed || m == u.ustuck
+        || !isok(x, y) || u_at(x, y) || (m->mx == x && m->my == y)
+        || !goodpos(x, y, m, 0))
+        return 0;
+    rloc_to(m, x, y);
+    return 1;
+}
+
+/* ---- 17. api.monster.* ------------------------------------------------ */
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_name(int mid, const char *text)
+{
+    struct monst *m = module_monster(mid);
+
+    if (!m || !*text)
+        return 0;
+    (void) christen_monst(m, text);
+    newsym(m->mx, m->my);
+    return 1;
+}
+
+/* peaceful: 1 true, 0 false, -1 not given */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_create(const char *id, int peaceful, int tame, int x, int y)
+{
+    int mndx = ext_monster_by_id(id);
+    struct monst probe, *m;
+
+    jreset();
+    jput("null");
+    if (mndx < 0 || !isok(x, y))
+        return -1;
+    probe = cg.zeromonst;
+    probe.data = &mons[mndx];
+    if (!goodpos(x, y, &probe, GP_AVOID_MONPOS))
+        return 0;
+    m = makemon(&mons[mndx], x, y,
+                NO_MINVENT | MM_NOMSG | (peaceful == 0 ? MM_ANGRY : 0));
+    if (!m)
+        return 0;
+    if (peaceful == 1 && !tame) {
+        m->mpeaceful = 1;
+        set_malign(m);
+    }
+    if (tame && !tamedog(m, (struct obj *) 0, FALSE)) {
+        mongone(m);
+        return 0;
+    }
+    ext_last_mon = m;
+    jreset();
+    put_monster(m);
+    return 0;
+}
+
+/* one inventory item for the monster just made (api.monster.create) */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_give(int mid, const char *id, int quantity, int spe, int buc)
+{
+    struct monst *m = monster_by_id(mid);
+    int otyp = objtype_by_name(id);
+    struct obj *o;
+
+    if (!m || otyp < 0)
+        return 0;
+    o = mksobj(otyp, FALSE, FALSE);
+    if (quantity > 0)
+        o->quan = quantity;
+    if (spe != -1000)
+        o->spe = spe;
+    set_buc(o, buc);
+    o->owt = weight(o);
+    (void) mpickobj(m, o);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_remove(int mid, int drop)
+{
+    struct monst *m = module_monster(mid);
+
+    if (!m)
+        return 0;
+    if (drop)
+        relobj(m, 1, FALSE);
+    mongone(m);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *
+ext_op_monster_inventory(int mid)
+{
+    struct monst *m = module_monster(mid);
+    struct obj *o;
+
+    jreset();
+    jput("[");
+    if (m)
+        for (o = m->minvent; o; o = o->nobj) {
+            if (o != m->minvent)
+                jput(",");
+            put_object(o);
+        }
+    jput("]");
+    return jbuf;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_stow(int mid, int oid, int coid)
+{
+    struct monst *m = module_monster(mid);
+    struct obj *o, *box = 0, *item = 0;
+    struct ext_otype *t;
+
+    if (!m || oid == coid)
+        return 0;
+    for (o = m->minvent; o; o = o->nobj) {
+        if (o->o_id == (unsigned) oid)
+            item = o;
+        if (o->o_id == (unsigned) coid)
+            box = o;
+    }
+    if (!item || !box || !Is_container(box) || box->otyp == BAG_OF_TRICKS
+        || item->owornmask
+        || ((t = ext_otype(box->otyp)) != 0 && !t->holds))
+        return 0;
+    obj_extract_self(item);
+    (void) add_to_container(box, item);
+    box->owt = weight(box);
+    newsym(m->mx, m->my);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_take(int mid, int oid)
+{
+    struct monst *m = module_monster(mid);
+    int where;
+    struct obj *o = m ? find_object(oid, &where, 0) : 0, *top, *box;
+
+    if (!o || where == 3 || where == 4 || o->owornmask)
+        return 0;
+    if (o->where == OBJ_INVENT) {
+        freeinv(o);
+    } else {
+        top = outermost(o);
+        box = (o->where == OBJ_CONTAINED) ? o->ocontainer : 0;
+        obj_extract_self(o);
+        if (box && reweigh_from(box)->where == OBJ_INVENT)
+            update_inventory();
+        if (top->where == OBJ_FLOOR)
+            newsym(top->ox, top->oy);
+    }
+    (void) mpickobj(m, o);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_anger(int mid)
+{
+    struct monst *m = module_monster(mid);
+
+    if (!m || !m->mpeaceful || m->mtame)
+        return 0;
+    m->mpeaceful = 0;
+    set_malign(m);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_flee(int mid, int turns)
+{
+    struct monst *m = module_monster(mid);
+
+    if (!m)
+        return 0;
+    monflee(m, turns, TRUE, FALSE);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_op_monster_transfer(int mid, const char *levelid, int x, int y)
+{
+    struct monst *m;
+    d_level lev;
+    coord cc;
+
+    if (!level_place(levelid, &lev))
+        return -1;
+    if (!isok(x, y))
+        return 0;
+    cc.x = x, cc.y = y;
+    /* one already on its way: a new destination, arrival and square
+       (migrate_to_level() keeps them in mux, muy and mtrack[]) */
+    for (m = gm.migrating_mons; m; m = m->nmon)
+        if (m->m_id == (unsigned) mid && ext_mtype(monsndx(m->data))) {
+            m->mux = lev.dnum;
+            m->muy = lev.dlevel;
+            m->mtrack[0].x = MIGR_EXACT_XY;
+            m->mtrack[1].x = x, m->mtrack[1].y = y;
+            return 1;
+        }
+    if (!(m = module_monster(mid)))
+        return 0;
+    migrate_to_level(m, ledger_no(&lev), MIGR_EXACT_XY, &cc);
+    return 1;
+}
+
+/* ---- 18. api.map.* that change the level ------------------------------ */
+
+static boolean premap_skips(coordxy, coordxy);
+static boolean in_the_way(coordxy, coordxy);
+
+/* api.map.reveal: as premap_detect(), over a rectangle */
+EMSCRIPTEN_KEEPALIVE void
+ext_op_reveal(int x1, int y1, int x2, int y2)
+{
+    coordxy x, y;
+    struct obj *o;
+    struct trap *t;
+
+    for (x = x1; x <= x2; x++)
+        for (y = y1; y <= y2; y++) {
+            if (!isok(x, y) || premap_skips(x, y))
+                continue;
+            levl[x][y].seenv = SVALL;
+            if (!cansee(x, y))
+                levl[x][y].waslit = TRUE;
+            if (levl[x][y].typ == SDOOR)
+                levl[x][y].wall_info = 0;
+            map_background(x, y, 1);
+            if ((o = sobj_at(BOULDER, x, y)) != 0)
+                map_object(o, 1);
+        }
+    for (t = gf.ftrap; t; t = t->ntrap)
+        if (t->tx >= x1 && t->tx <= x2 && t->ty >= y1 && t->ty <= y2) {
+            t->tseen = 1;
+            map_trap(t, 1);
+        }
+    for (x = x1; x <= x2; x++)
+        for (y = y1; y <= y2; y++)
+            if (isok(x, y) && (cansee(x, y) || u_at(x, y)))
+                newsym(x, y);
+}
+
+/* detect.c's skip_premap_detect() */
+static boolean
+premap_skips(coordxy x, coordxy y)
+{
+    return levl[x][y].typ == STONE
+           && (levl[x][y].wall_info & (W_NONDIGGABLE | W_NONPASSWALL)) != 0;
+}
+
+/* lock.c's obstructed(x, y, TRUE): what stops a door closing */
+static boolean
+in_the_way(coordxy x, coordxy y)
+{
+    struct monst *m = m_at(x, y);
+
+    if (m && M_AP_TYPE(m) != M_AP_FURNITURE) {
+        if (M_AP_TYPE(m) == M_AP_OBJECT)
+            return TRUE;
+        if (!canspotmon(m))
+            map_invisible(x, y);
+        return TRUE;
+    }
+    return OBJ_AT(x, y);
+}
+
+static boolean
+is_wall_at(coordxy x, coordxy y)
+{
+    return isok(x, y) && IS_WALL(levl[x][y].typ);
+}
+
+/* api.map.setStructure: kind 0 VWALL, 1 HWALL, 2 IRONBARS, 3 SDOOR,
+   4 closed, 5 locked, 6 open door */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_set_structure(int x, int y, int kind)
+{
+    static const schar typs[] = { VWALL, HWALL, IRONBARS, SDOOR, DOOR, DOOR, DOOR };
+    static const int masks[] = { 0, 0, 0, 0, D_CLOSED, D_LOCKED, D_ISOPEN };
+    struct rm *lev = &levl[x][y];
+    schar typ = typs[kind];
+    int mask = masks[kind];
+
+    if (!(lev->typ == STONE || lev->typ == VWALL || lev->typ == HWALL
+          || lev->typ == SDOOR || lev->typ == DOOR || lev->typ == IRONBARS
+          || lev->typ == ROOM || lev->typ == CORR || lev->typ == POOL
+          || lev->typ == MOAT))
+        return 0;
+    if ((lev->typ == POOL || lev->typ == MOAT)
+        && (u_at(x, y) || m_at(x, y) || ext_float_at(x, y) || OBJ_AT(x, y)))
+        return 0;
+    if (lev->typ == typ && (typ != DOOR && typ != SDOOR ? TRUE
+                                                       : lev->doormask == mask))
+        return 0;
+    if (kind != 6 && (u_at(x, y) || in_the_way(x, y)))
+        return 0;
+    (void) set_levltyp(x, y, typ);
+    if (typ == DOOR || typ == SDOOR) {
+        lev->doormask = mask;
+        lev->horizontal = (is_wall_at(x - 1, y) || is_wall_at(x + 1, y))
+                          && !(is_wall_at(x, y - 1) && is_wall_at(x, y + 1));
+    } else {
+        lev->horizontal = (typ == HWALL);
+    }
+    recalc_block_point(x, y);
+    gv.vision_full_recalc = 1;
+    vision_recalc(0);
+    newsym(x, y);
+    return 1;
+}
+
+/* api.map.setTerrain: kind 0 floor, 1 pool, 2 moat */
+EMSCRIPTEN_KEEPALIVE int
+ext_op_set_terrain(int x, int y, int kind)
+{
+    static const schar typs[] = { ROOM, POOL, MOAT };
+    struct rm *lev = &levl[x][y];
+    schar typ = typs[kind];
+    struct monst *m;
+
+    if (!(lev->typ == STONE || lev->typ == ROOM || lev->typ == CORR
+          || lev->typ == POOL || lev->typ == MOAT || lev->typ == VWALL
+          || lev->typ == HWALL) || lev->typ == typ)
+        return 0;
+    (void) set_levltyp(x, y, typ);
+    lev->flags = 0;
+    lev->horizontal = 0;
+    recalc_block_point(x, y);
+    gv.vision_full_recalc = 1;
+    if (typ != ROOM) {
+        liquid_flow(x, y, typ, t_at(x, y), (char *) 0);
+    } else if (u_at(x, y)) {
+        (void) pooleffects(FALSE);
+    } else if ((m = m_at(x, y)) != 0) {
+        (void) minliquid(m);
+    }
+    vision_recalc(0);
+    newsym(x, y);
+    return 1;
+}
+
+/* ---- 19. the other hooks (API.md section 3) ---------------------------- */
+
+/* door_message: NetHack's door line, as it would print it, or the first
+   non-empty line a listener returns instead */
+void
+ext_door_pline(coordxy x, coordxy y, const char *action, const char *command,
+               const char *line)
+{
+    char *text;
+
+    if (heard("door_message")) {
+        jreset();
+        jput("{");
+        jkey("x", TRUE), jint(x);
+        JINT("y", y);
+        put_level_name();
+        JSTR("action", action);
+        JSTR("command", command);
+        JSTR("message", line);
+        jput("}");
+        if (dispatch("door_message") == EXT_STRING) {
+            text = js_ext_query("text", 0, 0);
+            pline("%s", text);
+            free(text);
+            return;
+        }
+    }
+    pline("%s", line);
+}
+
+/* { ...MonsterView, <key>: <value> } */
+static int
+monster_event(const char *event, struct monst *m, const char *key,
+              const char *svalue, long ivalue)
+{
+    if (!heard(event))
+        return EXT_PASS;
+    jreset();
+    put_monster(m);
+    if (key) {
+        jlen--, jbuf[jlen] = 0;
+        if (svalue)
+            JSTR(key, svalue);
+        else
+            JINT(key, ivalue);
+        jput("}");
+    }
+    return dispatch(event);
+}
+
+/* attack_monster: asked only for a module monster */
+int
+ext_hook_attack_monster(struct monst *m, const char *kind)
+{
+    if (!m || !ext_mtype(monsndx(m->data)))
+        return EXT_PASS;
+    return monster_event("attack_monster", m, "kind", kind, 0);
+}
+
+/* hero_attack_monster: attack_monster first (for a module monster) */
+int
+ext_hook_hero_attack(struct monst *m, const char *kind)
+{
+    if (ext_hook_attack_monster(m, kind) == EXT_FALSE)
+        return EXT_FALSE;
+    return monster_event("hero_attack_monster", m, "kind", kind, 0);
+}
+
+int
+ext_hook_monster_lifesave(struct monst *m)
+{
+    return monster_event("monster_lifesave", m, 0, 0, 0);
+}
+
+void
+ext_hook_monster_killed(struct monst *m, const char *how)
+{
+    (void) monster_event("monster_killed", m, "how", how, 0);
+}
+
+int
+ext_hook_chat(struct monst *m)
+{
+    return monster_event("chat", m, 0, 0, 0);
+}
+
+/* monster_action, for module monsters: phase "before" or "after" */
+int
+ext_hook_monster_action(struct monst *m, const char *phase)
+{
+    if (!ext_mtype(monsndx(m->data)))
+        return EXT_PASS;
+    return monster_event("monster_action", m, "phase", phase, 0);
+}
+
+int
+ext_hook_monster_attack_hero(struct monst *m, int slot)
+{
+    if (!ext_mtype(monsndx(m->data)))
+        return EXT_PASS;
+    return monster_event("monster_attack_hero", m, "slot", 0, slot);
+}
+
+/* object_used: how is apply, dip, invoke, read, loot or broken */
+int
+ext_hook_object_used(struct obj *o, const char *how)
+{
+    if (!heard("object_used"))
+        return EXT_PASS;
+    jreset();
+    put_object(o);
+    jlen--, jbuf[jlen] = 0;
+    JSTR("how", how);
+    jput("}");
+    return dispatch("object_used");
+}
+
+boolean
+ext_module_object(struct obj *o)
+{
+    return o && ext_otype(o->otyp) != 0;
+}
+
+boolean
+ext_invokable(struct obj *o)
+{
+    struct ext_otype *t = o ? ext_otype(o->otyp) : 0;
+
+    return t && t->invokable;
+}
+
+/* pick_lock: target "door" or "box" */
+int
+ext_hook_pick_lock(struct obj *tool, struct obj *box, coordxy x, coordxy y)
+{
+    if (!heard("pick_lock"))
+        return EXT_PASS;
+    jreset();
+    jput("{");
+    jkey("tool", TRUE);
+    if (tool)
+        put_object(tool);
+    else
+        jput("null");
+    JSTR("target", box ? "box" : "door");
+    JINT("x", x);
+    JINT("y", y);
+    if (box) {
+        jkey("object", FALSE);
+        put_object(box);
+    }
+    jput("}");
+    return dispatch("pick_lock");
+}
+
+/* pickup: the merged stack, with the number picked up */
+void
+ext_hook_pickup(struct obj *o, long count)
+{
+    if (!heard("pickup"))
+        return;
+    jreset();
+    put_object_n(o, count);
+    (void) dispatch("pickup");
+}
+
+/* ---- 20. module types in NetHack's rules ------------------------------- */
+
+/* a fixture's refusal line, or null */
+const char *
+ext_fixed(struct obj *o)
+{
+    struct ext_otype *t = o ? ext_otype(o->otyp) : 0;
+
+    return (t && *t->fixed) ? t->fixed : 0;
+}
+
+/* holds: false */
+boolean
+ext_holds_nothing(struct obj *o)
+{
+    struct ext_otype *t = o ? ext_otype(o->otyp) : 0;
+
+    return t && !t->holds;
+}
+
+/* a module monster type's killer name, or null */
+const char *
+ext_killer(struct permonst *pm)
+{
+    struct ext_mtype *t = ext_mtype(monsndx(pm));
+
+    return (t && *t->killer) ? t->killer : 0;
+}
+
+/* a module artifact declared identified: true */
+boolean
+ext_artifact_identified(int artinum)
+{
+    int i;
+
+    for (i = 0; i < ext_narts; i++)
+        if (ext_atypes[i].artinum == artinum)
+            return ext_atypes[i].identified;
+    return FALSE;
+}
+
+/* map_glyphinfo(): a module monster drawn in its type's color */
+void
+ext_monster_color(coordxy x, coordxy y, int glyph, glyph_info *gi)
+{
+    struct monst *m;
+
+    if (!ext_nmons || !isok(x, y) || u_at(x, y) || Hallucination
+        || !glyph_is_monster(glyph) || !(m = m_at(x, y))
+        || !ext_mtype(monsndx(m->data)))
+        return;
+    if (glyph_to_mon(glyph) != ext_glyph_mon(monsndx(m->data)))
+        return;
+    gi->gm.sym.color = m->data->mcolor; /* tty draws black as dark gray */
+}
+
+/* bhitm()'s kind, by what hit: "magic:<effect>" */
+const char *
+ext_magic_kind(int otyp)
+{
+    switch (otyp) {
+    case WAN_STRIKING: case SPE_FORCE_BOLT: return "magic:striking";
+    case WAN_SLOW_MONSTER: case SPE_SLOW_MONSTER: return "magic:slow";
+    case WAN_SPEED_MONSTER: case SPE_HASTE_SELF: return "magic:speed";
+    case WAN_UNDEAD_TURNING: case SPE_TURN_UNDEAD: return "magic:turn-undead";
+    case WAN_POLYMORPH: case SPE_POLYMORPH: case POT_POLYMORPH:
+        return "magic:polymorph";
+    case WAN_CANCELLATION: case SPE_CANCELLATION: return "magic:cancellation";
+    case WAN_TELEPORTATION: case SPE_TELEPORT_AWAY:
+        return "magic:teleportation";
+    case WAN_MAKE_INVISIBLE: return "magic:invisibility";
+    case WAN_LOCKING: case SPE_WIZARD_LOCK: return "magic:locking";
+    case WAN_PROBING: return "magic:probing";
+    case WAN_OPENING: case SPE_KNOCK: return "magic:opening";
+    case SPE_HEALING: case SPE_EXTRA_HEALING: return "magic:healing";
+    case WAN_LIGHT: case SPE_LIGHT: return "magic:light";
+    case WAN_SLEEP: case SPE_SLEEP: return "magic:sleep";
+    case SPE_STONE_TO_FLESH: return "magic:stone-to-flesh";
+    case SPE_DRAIN_LIFE: return "magic:drain-life";
+    default: return "magic:wand";
+    }
+}
+
+/* dobuzz() at buzzmonst: a listener's false lets the ray pass */
+boolean
+ext_ray_refused(struct monst *m, int type)
+{
+    static const char *const rays[] = {
+        "magic:magic-missile", "magic:fire", "magic:cold", "magic:sleep",
+        "magic:death", "magic:lightning", "magic:poison-gas", "magic:acid"
+    };
+    const char *kind = rays[(abs(type) % 10) % 8];
+
+    if (type >= 0)
+        return ext_hook_hero_attack(m, kind) == EXT_FALSE;
+    return ext_hook_attack_monster(m, kind) == EXT_FALSE;
+}
+
+/* monster_action around dochug(): "before" at its top (EXT_FALSE: the
+   listener ran the turn; EXT_TRUE: the monster died) ... */
+static boolean action_after = FALSE;
+
+int
+ext_monster_before(struct monst *m)
+{
+    int r;
+
+    action_after = FALSE;
+    if (!ext_nmons || !ext_mtype(monsndx(m->data)) || !heard("monster_action"))
+        return EXT_PASS;
+    r = ext_hook_monster_action(m, "before");
+    if (r == EXT_FALSE)
+        return EXT_FALSE;
+    if (DEADMONSTER(m))
+        return EXT_TRUE;
+    action_after = TRUE;
+    return EXT_PASS;
+}
+
+/* ... and "after", once dochug() has returned, if it is still here */
+void
+ext_monster_after(struct monst *m)
+{
+    if (!action_after)
+        return;
+    action_after = FALSE;
+    if (!DEADMONSTER(m) && !mon_offmap(m))
+        (void) ext_hook_monster_action(m, "after");
 }

@@ -256,6 +256,7 @@ export class NethackEngine {
     onExit() {
         if (this.exited) return;
         this.exited = true;
+        this.extensions.ended = true;
         if (this.M) persistFiles(this.M.FS, this.storage);
         this.paused();
     }
@@ -312,6 +313,7 @@ export class NethackEngine {
             onAbort: () => this.onExit(),
         });
         this.extensions.attach(this.M);
+        this.extensions.onExit = () => this.onExit();
         const { FS } = this.M;
         FS.mkdirTree(this.homeDir());
         FS.mkdirTree('/tmp');

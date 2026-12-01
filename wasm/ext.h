@@ -14,7 +14,7 @@
 #define EXT_STRING   5
 
 extern int ext_selector_armed;
-extern boolean ext_loaded, ext_cmd_handled;
+extern boolean ext_loaded, ext_cmd_handled, ext_exiting;
 extern int ext_nobjs, ext_nmons, ext_narts, ext_ndescs;
 extern struct obj *ext_last_obj;
 extern struct monst *ext_last_mon;
@@ -32,13 +32,18 @@ extern void ext_rewrite_dungeon(struct lua_State *);
 extern boolean ext_build_level(struct lua_State *, const char *);
 extern int ext_level_index(d_level *);
 extern const char *ext_level_id(d_level *);
-extern const char *ext_dname(int);
-extern const char *ext_dname_noun(int);
+extern void ext_name_branch(void);
+extern const char *ext_branch_noun(void);
 extern const char *ext_proto_name(const char *);
 extern boolean ext_float_at(coordxy, coordxy);
 extern void ext_clear_reflections(void);
+extern void ext_refresh_reflections(void);
 extern int ext_add_artilist(short, const char *, long);
 extern char ext_typ2chr(schar);
+extern void ext_artifact_keep(int);
+extern boolean ext_artifact_kept(int);
+extern boolean ext_land_by_teleds, ext_landed;
+extern void ext_transfer_landing(void);
 extern void ext_desc_glyphinfo(coordxy, coordxy, int, glyph_info *);
 extern const char *ext_desc_text(coordxy, coordxy);
 
@@ -48,5 +53,28 @@ extern int ext_hook_hero_climb(void);
 extern void ext_hook_level_leave(void);
 extern void ext_hook_level_travel(d_level *, boolean);
 extern void ext_hook_end_turn(void);
+extern void ext_door_pline(coordxy, coordxy, const char *, const char *,
+                           const char *);
+extern int ext_hook_attack_monster(struct monst *, const char *);
+extern int ext_hook_hero_attack(struct monst *, const char *);
+extern int ext_hook_monster_lifesave(struct monst *);
+extern void ext_hook_monster_killed(struct monst *, const char *);
+extern int ext_hook_chat(struct monst *);
+extern int ext_hook_monster_action(struct monst *, const char *);
+extern int ext_hook_monster_attack_hero(struct monst *, int);
+extern int ext_hook_object_used(struct obj *, const char *);
+extern int ext_hook_pick_lock(struct obj *, struct obj *, coordxy, coordxy);
+extern void ext_hook_pickup(struct obj *, long);
+extern boolean ext_module_object(struct obj *);
+extern boolean ext_invokable(struct obj *);
+extern const char *ext_fixed(struct obj *);
+extern boolean ext_holds_nothing(struct obj *);
+extern const char *ext_killer(struct permonst *);
+extern boolean ext_artifact_identified(int);
+extern void ext_monster_color(coordxy, coordxy, int, glyph_info *);
+extern const char *ext_magic_kind(int);
+extern boolean ext_ray_refused(struct monst *, int);
+extern int ext_monster_before(struct monst *);
+extern void ext_monster_after(struct monst *);
 
 #endif /* EXT_H */

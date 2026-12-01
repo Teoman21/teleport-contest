@@ -59,6 +59,7 @@ const DAMAGE_TYPES = { physical: 0, magic_missile: 1, fire: 2, cold: 3, sleep: 4
     hallucinate: 36, corrode: 42 };
 const RESISTANCES = { fire: 0x01, cold: 0x02, sleep: 0x04, disintegration: 0x08,
     shock: 0x10, poison: 0x20, acid: 0x40, stone: 0x80 };
+const BUC = { blessed: 1, cursed: -1, uncursed: 0 };
 const DIETS = { none: 0, carnivore: 0x20000000, herbivore: 0x40000000,
     omnivore: 0x60000000, metal: 0x80000000 };
 const MATERIALS = ['mysterious', 'liquid', 'wax', 'organic', 'flesh', 'paper', 'cloth',
@@ -199,6 +200,8 @@ export class ExtensionHost {
         this.callbacks = new Map(); // des.* function arguments, by id
         this.nextCallback = 1;
         this.pendingText = '';      // door_message's replacement line
+        this.ended = false;         // the game has exited
+        this.onExit = null;         // the engine's exit handler
     }
 
     applyMods(value) {
@@ -428,14 +431,25 @@ export class ExtensionHost {
         });
         const outer = M.Asyncify.currData;
         M.Asyncify.currData = null;
-        let result;
+        let result, failure = null;
         try {
             result = M[`_${fn}`](...cargs);
             if (M.Asyncify.currData) result = await M.Asyncify.whenDone();
-        } finally {
-            M.Asyncify.currData = outer;
-            for (const p of owned) M._free(p);
+        } catch (e) {
+            failure = e;
         }
+        // The game may have ended inside this call (the hero died, say).
+        // Emscripten does not report that exit while the hook's own stack
+        // is paused, so tell the engine here; the hook that made this
+        // call must never resume the finished game.
+        if (this.ended || failure?.name === 'ExitStatus' || M._ext_op_exiting()) {
+            this.ended = true;
+            this.onExit?.();
+            await new Promise(() => {});
+        }
+        M.Asyncify.currData = outer;
+        for (const p of owned) M._free(p);
+        if (failure) throw failure;
         return result;
     }
 
@@ -548,7 +562,6 @@ export class ExtensionHost {
                 throw new Error(`des.${name} failed`);
             return json();
         };
-        const notYet = (name) => () => { throw new Error(`api.${name} is not implemented by this host`); };
         const api = {
             on(event, callback) {
                 if (!EVENTS.has(event)) throw new TypeError(`unknown event '${event}'`);
@@ -581,42 +594,109 @@ export class ExtensionHost {
             pline: async (text) => { await host.call('ext_op_pline', String(text)); },
             yn: async (question) => String.fromCharCode(await host.call('ext_op_yn', String(question))) === 'y' ? 'y' : 'n',
             passage: async (text) => { await host.call('ext_op_passage', passageLines(text)); },
-            createObject: notYet('createObject'),
-            setLock: notYet('setLock'),
-            markPrize: notYet('markPrize'),
-            consume: notYet('consume'),
-            step: notYet('step'),
-            shove: notYet('shove'),
-            moveObject: notYet('moveObject'),
-            sendObject: notYet('sendObject'),
-            hurtle: notYet('hurtle'),
-            teleport: notYet('teleport'),
-            transfer: notYet('transfer'),
+            createObject: async (spec, x, y) => {
+                const at = x !== undefined || y !== undefined;
+                if (at && !(Number.isInteger(x) && Number.isInteger(y))) throw new TypeError('api.createObject: integer square');
+                const r = await host.call('ext_op_create_object', String(spec.id), spec.artifact ?? '',
+                    spec.quantity ?? 0, spec.spe ?? -1000, BUC[spec.buc] ?? 2, x ?? 0, y ?? 0, at ? 1 : 0);
+                if (r < 0) throw new TypeError(`api.createObject: unknown ${spec.artifact ? 'artifact' : 'object'}`);
+                return json();
+            },
+            setLock: async (oid, lock, known) => {
+                const locks = { locked: 0, unlocked: 1, broken: 2 };
+                if (!(lock in locks)) throw new TypeError('api.setLock: locked, unlocked or broken');
+                if (known != null && typeof known !== 'boolean') throw new TypeError('api.setLock: known is boolean');
+                return await host.call('ext_op_set_lock', oid, locks[lock], known == null ? -1 : known ? 1 : 0) !== 0;
+            },
+            markPrize: (oid) => host.now('ext_op_mark_prize', oid) !== 0,
+            consume: async (oid) => await host.call('ext_op_consume', oid) !== 0,
+            step: async (mid, x, y) => await host.call('ext_op_step', mid, x, y) !== 0,
+            shove: async (mid, x, y) => await host.call('ext_op_shove', mid, x, y) !== 0,
+            moveObject: async (oid, x, y) => await host.call('ext_op_move_object', oid, x, y) !== 0,
+            sendObject: async (oid, levelId) => {
+                const r = await host.call('ext_op_send_object', oid, String(levelId));
+                if (r < 0) throw new TypeError(`api.sendObject: no level '${levelId}' in the branch`);
+                return r !== 0;
+            },
+            hurtle: async (dx, dy, distance) => { await host.call('ext_op_hurtle', dx, dy, distance); },
+            teleport: async (x, y) => {
+                if (x === undefined && y === undefined) return await host.call('ext_op_teleport', 0, 0, 0) !== 0;
+                if (!Number.isInteger(x) || !Number.isInteger(y) || x < 1 || x > 79 || y < 0 || y > 20)
+                    throw new TypeError('api.teleport: a square on the map');
+                return await host.call('ext_op_teleport', 1, x, y) !== 0;
+            },
+            transfer: async (levelId, message, at) => {
+                if (typeof message !== 'string') throw new TypeError('api.transfer: message is a string');
+                if (at !== undefined && !(Array.isArray(at) && at.length === 2 && at.every(Number.isInteger)))
+                    throw new TypeError('api.transfer: at is [x, y]');
+                const r = await host.call('ext_op_transfer', String(levelId), message, at ? 1 : 0,
+                    at?.[0] ?? 0, at?.[1] ?? 0);
+                if (r < 0) throw new TypeError(`api.transfer: cannot go to '${levelId}'`);
+                return r !== 0;
+            },
             map: {
                 getmap: (x, y) => viewOf(host.now('ext_op_getmap', x, y)),
                 canSee: async (x, y) => host.now('ext_op_can_see', x, y) !== 0,
                 isLit: (x, y) => host.now('ext_op_is_lit', x, y) !== 0,
-                reveal: notYet('map.reveal'),
-                setDescription: async (x, y, text, color, glyph) =>
-                    host.now('ext_op_set_description', x, y, text ?? null,
-                        host.symbol(glyph), host.color(color)) !== 0,
-                setStructure: notYet('map.setStructure'),
-                setTerrain: notYet('map.setTerrain'),
-                reflect: notYet('map.reflect'),
-                unreflect: notYet('map.unreflect'),
-                permuteRectangles: notYet('map.permuteRectangles'),
+                reveal: async (x1, y1, x2, y2) => {
+                    if (![x1, y1, x2, y2].every(Number.isInteger) || x1 > x2 || y1 > y2)
+                        throw new TypeError('api.map.reveal: a rectangle');
+                    await host.call('ext_op_reveal', x1, y1, x2, y2);
+                },
+                setDescription: async (x, y, text, color, glyph) => {
+                    if (text === null && (color != null || glyph != null))
+                        throw new TypeError('api.map.setDescription: clearing takes no color or glyph');
+                    return await host.call('ext_op_set_description', x, y, text ?? null,
+                        host.symbol(glyph), host.color(color)) !== 0;
+                },
+                setStructure: async (x, y, kind) => {
+                    const kinds = ['vertical wall', 'horizontal wall', 'iron bars', 'secret door',
+                        'closed door', 'locked door', 'open door'];
+                    if (!kinds.includes(kind)) throw new TypeError(`api.map.setStructure: no kind '${kind}'`);
+                    return await host.call('ext_op_set_structure', x, y, kinds.indexOf(kind)) !== 0;
+                },
+                setTerrain: async (x, y, kind) => {
+                    const kinds = ['floor', 'pool', 'moat'];
+                    if (!kinds.includes(kind)) throw new TypeError(`api.map.setTerrain: no kind '${kind}'`);
+                    return await host.call('ext_op_set_terrain', x, y, kinds.indexOf(kind)) !== 0;
+                },
+                reflect: async (sx, sy, tx, ty) => {
+                    for (const v of [sx, sy, tx, ty]) if (!Number.isInteger(v)) throw new TypeError('api.map.reflect: integer squares');
+                    return await host.call('ext_op_reflect', sx, sy, tx, ty) !== 0;
+                },
+                unreflect: async (tx, ty) => await host.call('ext_op_unreflect', tx, ty) !== 0,
+                permuteRectangles: (rects, order, options) => host.permute(rects, order, options),
             },
             monster: {
-                current: notYet('monster.current'),
-                name: notYet('monster.name'),
-                create: notYet('monster.create'),
-                remove: notYet('monster.remove'),
-                inventory: notYet('monster.inventory'),
-                stow: notYet('monster.stow'),
-                take: notYet('monster.take'),
-                anger: notYet('monster.anger'),
-                flee: notYet('monster.flee'),
-                transfer: notYet('monster.transfer'),
+                current: (mid) => viewOf(host.now('ext_op_monster_current', mid)),
+                name: async (mid, text) => await host.call('ext_op_monster_name', mid, String(text ?? '')) !== 0,
+                create: async (spec, x, y) => {
+                    const peaceful = spec.peaceful === undefined ? -1 : spec.peaceful ? 1 : 0;
+                    if (await host.call('ext_op_monster_create', String(spec.id), peaceful,
+                        spec.tame ? 1 : 0, x, y) < 0)
+                        throw new TypeError(`api.monster.create: not a module monster '${spec.id}'`);
+                    const made = json();
+                    if (made) for (const item of spec.inventory ?? [])
+                        await host.call('ext_op_monster_give', made.mid, String(item.id), item.quantity ?? 0,
+                            item.spe ?? -1000, BUC[item.buc] ?? 2);
+                    return made;
+                },
+                remove: async (mid, drop) => await host.call('ext_op_monster_remove', mid, drop === true ? 1 : 0) !== 0,
+                inventory: (mid) => viewOf(host.now('ext_op_monster_inventory', mid)),
+                stow: async (mid, oid, containerOid) =>
+                    await host.call('ext_op_monster_stow', mid, oid, containerOid) !== 0,
+                take: async (mid, oid) => await host.call('ext_op_monster_take', mid, oid) !== 0,
+                anger: async (mid) => await host.call('ext_op_monster_anger', mid) !== 0,
+                flee: async (mid, turns) => {
+                    if (!Number.isInteger(turns) || turns < 1 || turns > 127) throw new TypeError('api.monster.flee: 1 to 127 turns');
+                    return await host.call('ext_op_monster_flee', mid, turns) !== 0;
+                },
+                transfer: async (mid, levelId, x, y) => {
+                    const r = await host.call('ext_op_monster_transfer', mid, String(levelId),
+                        Number.isInteger(x) ? x : -1, Number.isInteger(y) ? y : -1);
+                    if (r < 0) throw new TypeError(`api.monster.transfer: cannot go to '${levelId}'`);
+                    return r !== 0;
+                },
             },
             des: {
                 door: des('door'), engraving: des('engraving'), exclusion: des('exclusion'),
@@ -638,6 +718,45 @@ export class ExtensionHost {
             },
         };
         return api;
+    }
+
+    // api.map.permuteRectangles: rectangle i moves to where rectangle
+    // order[i] - 1 is (1-based order).
+    async permute(rects, order, options = {}) {
+        const n = rects.length;
+        const bad = (why) => { throw new TypeError(`api.map.permuteRectangles: ${why}`); };
+        if (!Array.isArray(rects) || n < 1 || !Array.isArray(order) || order.length !== n) bad('rectangles and order');
+        const { width, height } = rects[0];
+        for (const r of rects) {
+            if (!r || Object.keys(r).sort().join() !== 'height,width,x,y') bad('each rectangle is { x, y, width, height }');
+            if (r.width !== width || r.height !== height) bad('rectangles of equal size');
+            if (r.x < 1 || r.y < 0 || r.x + r.width > 80 || r.y + r.height > 21 || r.width < 1 || r.height < 1) bad('rectangles on the map');
+        }
+        if ([...order].sort((a, b) => a - b).some((v, i) => v !== i + 1)) bad('order is a permutation of 1..n');
+        const keys = Object.keys(options);
+        let step = 0, weights = [];
+        if (keys.length === 1 && keys[0] === 'animationStep' && Number.isInteger(options.animationStep)
+            && options.animationStep >= 1 && options.animationStep <= 79) step = options.animationStep;
+        else if (keys.length === 1 && keys[0] === 'animationWeights' && Array.isArray(options.animationWeights)
+            && options.animationWeights.length >= 1 && options.animationWeights.length <= 80
+            && options.animationWeights.every((w) => Number.isInteger(w) && w >= 1 && w <= 79)) weights = options.animationWeights;
+        else if (keys.length === 0) step = 1;
+        else bad('options are { animationStep } or { animationWeights }');
+        const M = this.M;
+        const ints = (list) => {
+            const p = M._malloc(4 * Math.max(1, list.length));
+            new Int32Array(M.HEAPU8.buffer, p, list.length).set(list);
+            return p;
+        };
+        const pr = ints(rects.flatMap((r) => [r.x, r.y, r.width, r.height]));
+        const po = ints(order), pw = ints(weights);
+        try {
+            const reason = await this.call('ext_op_permute', n, pr, po, step, weights.length, pw);
+            const reasons = [null, 'split_room', 'split_arrival', 'split_worm', 'split_trap', 'split_pit', 'split_drawbridge'];
+            return reason ? { ok: false, reason: reasons[reason] } : { ok: true };
+        } finally {
+            M._free(pr), M._free(po), M._free(pw);
+        }
     }
 
     // A map_description glyph: a defsyms name ("S_tree") or one character.
