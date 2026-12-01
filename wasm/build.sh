@@ -27,7 +27,7 @@
 #                     (default nethack-c/recorder/install/games/lib/nethackdir)
 #   EMSDK             emsdk checkout (default .cache/emsdk)
 #   BUILD_DIR         scratch dir (default .cache/jsbuild)
-#   OPT               optimization flags (default -O2)
+#   OPT               optimization flags (default -Oz)
 #   NETHACK_PATCHES   recorder patch series (default nethack-c/patches)
 
 set -euo pipefail
@@ -37,7 +37,7 @@ UPSTREAM="${NETHACK_UPSTREAM:-$ROOT/nethack-c/upstream}"
 DATADIR="${NETHACK_DATADIR:-$ROOT/nethack-c/recorder/install/games/lib/nethackdir}"
 EMSDK="${EMSDK:-$ROOT/.cache/emsdk}"
 B="${BUILD_DIR:-$ROOT/.cache/jsbuild}"
-OPT="${OPT:--O2}"
+OPT="${OPT:--Oz}"   # smallest code: Phase II scores the added bytes
 T="$B/tree"
 PATCHDIR="${NETHACK_PATCHES:-$ROOT/nethack-c/patches}"   # the recorder patches
 # __DATE__/__TIME__ end up in the game's data; pin them (to the 5.0.0

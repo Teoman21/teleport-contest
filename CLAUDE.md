@@ -1,106 +1,105 @@
-# Teleport contest: NetHack 5.0 → JavaScript port
+# Teleport contest: NetHack → JavaScript port (Phase II)
 
-Fork of `davidbau/teleport-contest` (category: **transpiled**). The judge
-scores the latest commit on `main` every two hours. Phase 1 deadline:
-**Nov 29, 2026, 00:00 UTC**; the code at that moment is also the baseline
-for Phase 2's diff penalty.
+Fork of `davidbau/teleport-contest` (category: **transpiled**). Phase I is
+over: 100/100 sessions, tied first; our **Phase I checkpoint is `552da28`**
+(tag `phase1/Teoman21`). Never rebase, squash or force-push at or before it:
+a revision whose history lacks it is not scored. Phase II deadline:
+**Jan 1, 2027, 00:00 UTC**; the judge checks new revisions every 8 hours
+(`mazesofmenace.ai/leaderboard/phase2/data.json`). The kit is the
+`phase2/` directory (merge `upstream/phase2`); `phase2/README.md` is the
+contract.
+
+## Scoring (phase2/README.md)
+- Correctness 0–100: Base parity, Extension (Quendor), Livesnap saves,
+  Undo/redo, 25 each.
+- × maintainability (Delta Efficiency 0–50 + Diff Readability 0–50) / 100.
+- Delta Efficiency counts **added normalized bytes** in `"sources"` since
+  the checkpoint (a line diff; deletions are free): 50 up to 256 KiB, then
+  50 × (262144/B)^0.25. Our compiled engine is a few multi-megabyte lines,
+  so any rebuild re-adds the whole file (~10 MB ≈ 20/50). Keep it small
+  (`-Oz`, one build); keep our own JS lean and readable.
+- `node phase2/score-diff.mjs 552da2833656157b233e8243a325ae86def01457`
+  computes it for HEAD (commit first).
 
 ## How this port works
-The game is the recorder's own C, compiled to plain JavaScript
-(`docs/METHOD.md` has the full story):
+The game is the reference C, compiled to plain JavaScript
+(`docs/METHOD.md` has the Phase I story):
 
-- `wasm/build.sh`: upstream NetHack 5.0 + Lua 5.4.8, plus the recorder
-  patches (`nethack-c/patches/`) and our port patch
-  (`wasm/patches/009-javascript-port.patch`), compiled by emcc → wasm2js
-  into `js/nethack-c.js` (replay) and `js/nethack-c-play.js` (Asyncify,
-  for interactive play). No WebAssembly at run time.
-- `wasm/jsglue.c`: key input and screen frames to/from JS, the
-  xterm-256color termcap table, America/New_York `localtime`/`mktime`,
-  stubs for macOS-only calls.
-- `js/jsmain.js`: `runSegment()`, the stand-in for the recorder harness
-  (`scripts/record-session.mjs`). `js/play.js` + `js/allmain.js`: browser
-  play and the playability check.
-
-## What counts
-- A point is one step whose 24×80 screen matches C: every cell **and the
-  cursor position** (`frozen/ps_test_runner.mjs` requires both).
-- PRNG calls must match C call for call.
-- Only `js/`, `package.json` and `index.html` are judged, so the built
-  `js/nethack-c*.js` files are committed.
+- `wasm/build.sh`: the Phase II reference NetHack (`f08b2abe`, with its own
+  Lua 5.5 in `nhlua/lua`), the recorder patches (`nethack-c/patches/`
+  001–010) and our port patch (`wasm/patches/009-javascript-port.patch`),
+  compiled by emcc → wasm2js with Asyncify into **one** file,
+  `js/nethack-c.js`. No WebAssembly at run time. Reproducible: the build
+  clock is pinned (`SOURCE_DATE_EPOCH`).
+- `wasm/jsglue.c`: key reads (async), screen frames to JS (with the turn and
+  the command-boundary flag that `parse()` in cmd.c sets), the
+  xterm-256color termcap table, `localtime`/`mktime` (fixed-offset zone
+  from `NETHACK_TZOFFSET`, else America/New_York), macOS stubs.
+- `js/engine.js`: `NethackEngine`, the recorder's environment and one
+  Phase II observation per key (phase, turn, screen, rng,
+  animationFrames). `js/screen.js` decodes a captured frame into
+  `{ cells, cursor }`.
+- `phase2-adapter.mjs`: the judge's entry (`createSession`, `step`,
+  `close`; Livesnap and undo still to come).
+- `js/play.js` + `js/allmain.js` + `index.html`: browser play on the same
+  engine.
 
 ## Hard rules
-- Never edit `js/isaac64.js`, `js/terminal.js`, `js/storage.js` (the judge
-  overwrites them from `frozen/`), or anything in `frozen/`.
-- Plain ES modules, must run in Node 22 and Chrome; no WebAssembly.
-- The judge sandbox forbids file writes, network, child processes and
-  workers. Cross-segment files go through the storage handle.
-- No session-specific code: nothing keyed on seeds, session names, or
-  recorded output. 56 held-out sessions punish it.
-- Under 5 ms per key (`bash frozen/play.sh`), under 900 s per session.
+- Never edit `js/isaac64.js`, `js/terminal.js`, `js/storage.js`, or
+  anything in `frozen/` or `phase2/` (the kit).
+- Plain ES modules; Node 25 and Chrome; no WebAssembly. The judge's sandbox
+  allows reads only of `"sources"` (`js/`), the adapter, `package.json`
+  and `phase2/`; no file writes, network, child processes or workers;
+  60 s per scored session, 768 MiB heap. Files between games go through
+  `context.storage`.
+- No session-specific code: nothing keyed on seeds, names or recorded output.
 
 ## Build
 - Needs emsdk in `.cache/emsdk` (gitignored): download
   `https://codeload.github.com/emscripten-core/emsdk/tar.gz/refs/heads/main`,
   then `./emsdk install latest`.
-- Needs the C source and Lua under `nethack-c/upstream/` and the native
-  recorder's data files (`nethack-c/recorder/install/games/lib/nethackdir`,
-  made by `bash nethack-c/build-recorder.sh`). In a worktree, point at the
-  main checkout with `NETHACK_UPSTREAM=` and `NETHACK_DATADIR=`.
-- `bash wasm/build.sh` (≈30 s) rebuilds both `js/nethack-c*.js`;
-  `bash wasm/build.sh link` relinks only (after `wasm/jsglue.c` or
-  link-flag changes).
+- Needs the Phase II C source (`nethack-c/upstream` at `f08b2abe`, or the
+  tarball `https://codeload.github.com/davidbau/NetHack/tar.gz/f08b2abe387955a52602b0e2e9495f402bd9b703`)
+  and the native Phase II recorder's data files
+  (`bash nethack-c/build-recorder.sh`). Env: `NETHACK_UPSTREAM`,
+  `NETHACK_DATADIR`, `NETHACK_PATCHES` (until the kit merge brings
+  patches 007–010 into `nethack-c/patches/`).
+- `bash wasm/build.sh` (≈30 s); `bash wasm/build.sh link` relinks only.
 - To change C: `bash wasm/build.sh prepare`, edit files under
-  `.cache/jsbuild/tree/`, then `bash wasm/regen-port-patch.sh <paths>` to
-  fold the edits into the port patch. Mark JS-build changes with
-  `#ifdef __EMSCRIPTEN__` and a comment saying why.
+  `.cache/jsbuild/tree/`, then `bash wasm/regen-port-patch.sh <paths>`.
+  Mark JS-build changes with `#ifdef __EMSCRIPTEN__` and a comment.
 
 ## The work loop
-1. `node frozen/ps_test_runner.mjs sessions` (all 44 pass today).
-2. `node scripts/first-divergence.mjs sessions/<name>.session.json` shows
-   the first wrong PRNG call (with the C `file:line`) and the first wrong
-   screen.
-3. A mismatch now means the environment differs from the recorder's, not
-   that game logic is missing: look at clock, terminal, files, data model,
-   capture timing.
-4. `node scripts/score-gate.mjs` must say `OK: no regressions` before you
-   commit. Then `node scripts/score-gate.mjs --update` and commit the
-   baseline too.
-5. Held-out stand-ins: `tests/sessions/` holds 30 sessions recorded with
-   the local C recorder by `scripts/local-sessions.mjs` (every role, DST
-   and other dates, seeds above 2^32, options, meta keys, wizard-mode
-   level teleports, save/restore/quit chains). Score them with
-   `NETHACK_JS_REALTIME=1 node frozen/ps_test_runner.mjs tests/sessions`
-   (the switch makes the JS read the real clock, as the local recorder
-   does). Expect 28/30: local28 and local29 end on a save, where the local
-   recorder captures `--More--` but the official recorder (seed0013) shows
-   "Be seeing you...", which the JS matches.
+1. `node scripts/phase2-local-score.mjs`: plays the 30 sessions in
+   `tests/phase2-sessions/` (recorded with the local Phase II recorder by
+   `scripts/phase2-local-sessions.mjs`: every role, fixed time zones,
+   account names, wizard mode, save/restore chains) through the adapter
+   and compares every screen, animation frame and PRNG call. 30/30 pass.
+2. `node phase2/run-example.mjs`: the kit's worked example (all four
+   features; its first segment is plain NetHack and passes now).
+3. A mismatch means the environment differs from the recorder's: clock,
+   terminal, files, options, capture timing.
 
 ## Parity notes (each one was a real mismatch)
 - ISAAC64 key: the recorder is LP64, so `init_isaac64` widens the seed to 8
-  bytes; `#version` reports `I32LP64`.
-- Clock: the patched `time_from_yyyymmddhhmmss()` copies `tm_isdst` from
-  the real clock; the recordings were made under daylight time, so `time()`
-  is pinned to 2026-05-02 and winter datetimes land an hour early. Shop
-  names (`ubirthday / 257`) show it.
-- Save files are not compressed (no fork); `compress(1)` was silent anyway.
-- The public sessions predate upstream's 2026-11-14 `nomux_reset_raw_mode()`
-  call, so the port leaves it out (the final "Be seeing you..." cursor).
-- Each segment's PRNG log ends at its last kept frame, as the recorder
-  reads it; lock files of a killed game are not carried to the next
-  segment (the next game erases them because their process is gone).
-- Seeds keep 64 bits as on the recorder (`strtoull`, rnd.c and nhlua.c).
-- The judge drops recorded steps whose screen is blank (the end of a game
-  after `#quit`), so `runSegment` leaves blank frames out too.
-- Recording environment strings (HOME path, `TERM`, `TZ`) are in
-  `docs/recording-environment.md`.
+  bytes; `#version` reports `I32LP64`. Seeds keep 64 bits (`strtoull`).
+- Phase II sessions carry `tzOffset`; the recorder plays them in a fixed
+  `Etc/GMT±N` zone (no daylight saving). Phase I's recordings needed the
+  America/New_York rules with `time()` pinned in daylight time.
+- `HOME` is the directory of `configfile_path` (default
+  `/home/rodney/.nethackrc`); `unix_username` sets `USER`/`LOGNAME`.
+- The recorder passes `-d <install dir>`; save files are uncompressed (the
+  recorder build comments out `COMPRESS` in config.h; so does ours).
+- `OPTIONS=mods:...` is a host option (extensions) the C does not know: the
+  engine takes it out of the rc, keeping the line count.
+- The recorder's sysconf sets `GREPPATH=/usr/bin/grep`, which the game
+  checks exists; our file system has none, so `wasm/sysconf` leaves it out.
+- Phase II recordings include upstream's `nomux_reset_raw_mode()` (Phase I's
+  predated it).
 
 ## C reference and recorder
-- C source: `nethack-c/upstream/` (gitignored; NetHack-5.0.0_Release,
-  commit 16ff59115). Populate with `git submodule update --init` or the
-  GitHub tarball of that commit.
-- Recorder: `bash nethack-c/build-recorder.sh`, then
-  `bash scripts/install-recorder-sysconf.sh` (sysconf is not installed by
-  the macOS hints). `wasm/sysconf` is that same file.
 - Record a session from a recipe: `node scripts/record-session.mjs
-  in.session.json out.session.json`; check the recorder with
-  `node scripts/verify-rerecord.mjs <name-substring>`.
+  in.session.json out.session.json` (env `NETHACK_BINARY`,
+  `NETHACK_INSTALL`).
+- `tests/sessions/` and `sessions/` are Phase I (5.0.0) recordings; they
+  no longer match the Phase II engine, by design.
