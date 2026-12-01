@@ -190,6 +190,9 @@ export class NethackEngine {
         this.rngOffset = 0;       // bytes of the PRNG log already reported
         this.giveKey = null;      // resolves the game's pending key read
         this.pause = null;        // settles when the game pauses or exits
+        // Sees each finished extended-command line first (the undo
+        // history takes #undo and #redo); returns true to take it.
+        this.onExtendedCommand = null;
     }
 
     // Where the game finds .nethackrc.  The recorder plays a session that
@@ -255,6 +258,12 @@ export class NethackEngine {
         this.paused();
     }
 
+    // Leave the PRNG calls logged so far unreported (after an undo or redo,
+    // which plays nothing).
+    skipRng() {
+        try { this.rngOffset = this.M.FS.stat(RNGLOG).size; } catch { /* no log yet */ }
+    }
+
     // The PRNG calls logged since the last observation (whole lines only).
     readRng() {
         const FS = this.M?.FS;
@@ -295,6 +304,7 @@ export class NethackEngine {
             }),
             nhFrame: (isInput, _seq, col, row, payload, atCommand, turn) =>
                 this.onFrame(isInput, col, row, payload, atCommand, turn),
+            nhExtCmd: (line) => (this.onExtendedCommand?.(line) ? 1 : 0),
             onExit: () => this.onExit(),
             onAbort: () => this.onExit(),
         });

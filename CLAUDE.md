@@ -39,8 +39,18 @@ The game is the reference C, compiled to plain JavaScript
   Phase II observation per key (phase, turn, screen, rng,
   animationFrames). `js/screen.js` decodes a captured frame into
   `{ cells, cursor }`.
+- `js/undo.js`: undo and redo (phase2/UNDO.md). A history point is the
+  engine's memory and the game's files at a command boundary; each move
+  keeps the 4 KB pages and files it changed (before and after). Undo writes
+  "before" pages back, redo "after" pages forward; nothing is replayed.
+  The parked C stack (`Asyncify.currData`) and stack pointer are restored
+  with the point. The scan starts at the end of `.rodata`
+  (`js_rodata_end()`, from the linker map: build.sh links twice) and stops
+  at `sbrk(0)`. Key rules (^Z / ^Y, counts, `#undo N`, cancel, conduct) are
+  in `UndoSession`; the C hands each finished `#` line to it
+  (`js_ext_cmd`, getline.c) and prints the undo conduct (insight.c).
 - `phase2-adapter.mjs`: the judge's entry (`createSession`, `step`,
-  `close`; Livesnap and undo still to come).
+  `close`; Livesnap still to come).
 - `js/play.js` + `js/allmain.js` + `index.html`: browser play on the same
   engine.
 
@@ -75,9 +85,12 @@ The game is the reference C, compiled to plain JavaScript
    `scripts/phase2-local-sessions.mjs`: every role, fixed time zones,
    account names, wizard mode, save/restore chains) through the adapter
    and compares every screen, animation frame and PRNG call. 30/30 pass.
-2. `node phase2/run-example.mjs`: the kit's worked example (all four
+2. `node scripts/phase2-undo-test.mjs`: undo/redo checks against the game
+   itself (A B C D E F, #undo 5, B C G == A B C G; counts, number pad,
+   cancel, conduct, history limit, level changes). All pass.
+3. `node phase2/run-example.mjs`: the kit's worked example (all four
    features; its first segment is plain NetHack and passes now).
-3. A mismatch means the environment differs from the recorder's: clock,
+4. A mismatch means the environment differs from the recorder's: clock,
    terminal, files, options, capture timing.
 
 ## Parity notes (each one was a real mismatch)

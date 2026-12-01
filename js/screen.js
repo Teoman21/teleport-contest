@@ -60,10 +60,27 @@ function decodeRow(line) {
     return row;
 }
 
+// Most rows are the same from one frame to the next (the map, the status
+// lines), so decoded rows are shared: a row's cells depend only on its text.
+// Observations never change their rows, so sharing them is safe; the cache
+// is a pure memo, cleared when it grows large.
+const decodedRows = new Map();
+const MAX_DECODED_ROWS = 4096;
+
+function rowFor(line) {
+    let row = decodedRows.get(line);
+    if (!row) {
+        if (decodedRows.size >= MAX_DECODED_ROWS) decodedRows.clear();
+        row = decodeRow(line);
+        decodedRows.set(line, row);
+    }
+    return row;
+}
+
 // payload: the captured text; col, row: where the cursor was.
 export function decodeFrame(payload, col, row) {
     const lines = payload.split('\n');
     const cells = [];
-    for (let r = 0; r < ROWS; r++) cells.push(decodeRow(lines[r] || ''));
+    for (let r = 0; r < ROWS; r++) cells.push(rowFor(lines[r] || ''));
     return { cells, cursor: { row, col, visible: true } };
 }

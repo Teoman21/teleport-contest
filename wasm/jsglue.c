@@ -62,6 +62,33 @@ js_screen_marker(int is_input, int seq, int cx, int cy, const char *scr,
     js_frame(is_input, seq, cx, cy, scr, at_command, turn);
 }
 
+/* The memory the undo history (js/undo.js) compares and restores: from the
+   end of the read-only data (string constants, const tables, the embedded
+   data files: never written) to the top of the C heap (nothing above it is
+   in use).  wasm/build.sh reads where .rodata ends from the linker map and
+   rebuilds this file with it. */
+#include <unistd.h>
+#ifndef NH_JS_RODATA_END
+#define NH_JS_RODATA_END 0
+#endif
+EMSCRIPTEN_KEEPALIVE unsigned
+js_rodata_end(void)
+{
+    return NH_JS_RODATA_END;
+}
+
+EMSCRIPTEN_KEEPALIVE void *
+js_heap_end(void)
+{
+    return sbrk(0);
+}
+
+/* A finished extended-command line ("" when the prompt was cancelled),
+   for the undo history (getline.c): nonzero means the driver took it. */
+EM_JS(int, js_ext_cmd, (const char *line), {
+    return Module.nhExtCmd ? Module.nhExtCmd(UTF8ToString(line)) : 0;
+});
+
 /* ---- 3. termcap (xterm-256color, as served by macOS ncurses) ---------- */
 
 short ospeed;

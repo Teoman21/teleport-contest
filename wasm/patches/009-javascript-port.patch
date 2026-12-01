@@ -18,7 +18,26 @@ diff --git a/include/unixconf.h b/include/unixconf.h
 diff --git a/src/cmd.c b/src/cmd.c
 --- a/src/cmd.c
 +++ b/src/cmd.c
-@@ -5172,6 +5172,15 @@
+@@ -1116,6 +1116,18 @@
+     return ECMD_OK;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++/* The JavaScript driver keeps the undo history (js/undo.js).  It asks
++   whether the undo option is on and which key undoes (^Z, or ^Y when
++   number_pad:-1 swaps y and z; a count is typed after 'n' with the number
++   pad on), and counts the undo conduct when play resumes after undoing. */
++EMSCRIPTEN_KEEPALIVE int js_undo_enabled(void) { return iflags.undo; }
++EMSCRIPTEN_KEEPALIVE int js_number_pad(void) { return gc.Cmd.num_pad; }
++EMSCRIPTEN_KEEPALIVE int js_swap_yz(void) { return gc.Cmd.swap_yz; }
++EMSCRIPTEN_KEEPALIVE void js_count_undo_conduct(void) { u.uconduct.reserved1++; }
++#endif
++
+ /* #terrain command -- show known map, inspired by crawl's '|' command */
+ staticfn int
+ doterrain(void)
+@@ -5172,6 +5184,15 @@
      /* affects readchar() behavior for ESC iff 'altmeta' option is On;
         is always reset to otherInp by readchar() */
      program_state.input_state = commandInp;
@@ -51,6 +70,25 @@ diff --git a/src/files.c b/src/files.c
  #ifdef COMPRESS_EXTENSION
      xtra = COMPRESS_EXTENSION;
  #else
+diff --git a/src/insight.c b/src/insight.c
+--- a/src/insight.c
++++ b/src/insight.c
+@@ -2228,6 +2228,15 @@
+         enl_msg(You_, presentverb, pastverb, buf, "");
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    /* Phase II: a port with undo reports it as the last conduct line,
++       "You have used undo once." ("You used undo once." at the end). */
++    if (u.uconduct.reserved1) {
++        Sprintf(buf, " undo %s", N_times(u.uconduct.reserved1, bufN));
++        enl_msg(You_, "have used", "used", buf, "");
++    }
++#endif
++
+     show_achievements(final);
+ 
+     /* Pop up the window and wait for a key */
 diff --git a/src/mdlib.c b/src/mdlib.c
 --- a/src/mdlib.c
 +++ b/src/mdlib.c
@@ -140,6 +178,47 @@ diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
              return seed;
          }
      }
+diff --git a/win/tty/getline.c b/win/tty/getline.c
+--- a/win/tty/getline.c
++++ b/win/tty/getline.c
+@@ -297,8 +297,25 @@
+     boolean (*no_hook)(char *base) = (boolean (*)(char *)) 0;
+     char extcmd_char[2];
+ 
+-    if (iflags.extmenu)
++#ifdef __EMSCRIPTEN__
++    /* Phase II undo (phase2/UNDO.md): the JavaScript driver (js/undo.js)
++       sees each finished extended-command line first; it takes #undo [N]
++       and #redo [N] (returning 1, and the line is dropped silently) and
++       notes a cancelled prompt ("" here). */
++    extern int js_ext_cmd(const char *);
++#endif
++
++    if (iflags.extmenu) {
++#ifdef __EMSCRIPTEN__
++        int idx = extcmd_via_menu();
++
++        if (idx < 0)
++            (void) js_ext_cmd(""); /* the menu was cancelled */
++        return idx;
++#else
+         return extcmd_via_menu();
++#endif
++    }
+ 
+     suppress_history = TRUE;
+     /* maybe a runtime option?
+@@ -312,6 +329,10 @@
+     hooked_tty_getlin(extcmd_char, buf,
+                       !gi.in_doagain ? ext_cmd_getlin_hook : no_hook);
+     (void) mungspaces(buf);
++#ifdef __EMSCRIPTEN__
++    if (js_ext_cmd(buf[0] == '\033' ? "" : buf))
++        return -1;
++#endif
+ 
+     nmatches = (buf[0] == '\0' || buf[0] == '\033') ? -1
+               : extcmds_match(buf, ECM_IGNOREAC | ECM_EXACTMATCH, &ecmatches);
 diff --git a/win/tty/termcap.c b/win/tty/termcap.c
 --- a/win/tty/termcap.c
 +++ b/win/tty/termcap.c

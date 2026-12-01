@@ -7,13 +7,15 @@
 //   const record = await session.exportLivesnap();   // at a command boundary
 //   await session.close();
 //
-// Each game is the compiled reference NetHack, run by js/engine.js.
+// Each game is the compiled reference NetHack, run by js/engine.js, with
+// undo and redo (js/undo.js) between the player and the game.
 
 import { NethackEngine } from './js/engine.js';
+import { UndoSession } from './js/undo.js';
 
-function openSession(engine) {
+function openSession(engine, undo) {
     return {
-        step: (key) => engine.step(key),
+        step: (key) => undo.step(key),
         exportLivesnap: async () => {
             throw new Error('Livesnap export is not implemented yet');
         },
@@ -23,8 +25,9 @@ function openSession(engine) {
 
 export async function createSession(config, context = {}) {
     const engine = new NethackEngine(config, { storage: context.storage ?? null });
-    const observation = await engine.start();
-    return { session: openSession(engine), observation };
+    const undo = new UndoSession(engine, { historyLimit: config.historyLimit });
+    const observation = undo.begin(await engine.start());
+    return { session: openSession(engine, undo), observation };
 }
 
 export async function importLivesnap(_record, _config, _context = {}) {

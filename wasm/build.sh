@@ -205,16 +205,42 @@ cp "$ROOT/wasm/sysconf" "$D/sysconf"
 LINKFLAGS=(-sWASM=0 -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createNetHack
     -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=33554432
     -sSTACK_SIZE=1048576 -sSUPPORT_LONGJMP=emscripten -sEXIT_RUNTIME=1
-    -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,UTF8ToString
+    -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,UTF8ToString,HEAPU8,Asyncify,stackSave,stackRestore
     -sINVOKE_RUN=0 -sDYNAMIC_EXECUTION=0 --embed-file "$D@/nh"
     -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=262144)
 NOGLUE=()
 for o in "${NHOBJS[@]}"; do [ "$(basename "$o")" = jsglue.o ] || NOGLUE+=("$o"); done
-( cd "$T/src" && emcc $OPT "${NHFLAGS[@]}" -DNH_JS_ASYNC -c jsglue.c -o "$OBJ/jsglue-async.o" )
+
+# The undo history (js/undo.js) compares memory above the read-only data,
+# which never changes; jsglue.c reports where that ends (js_rodata_end).
+# The first link writes a linker map; jsglue.c is rebuilt with the end of
+# .rodata from it and the game linked again.  Only a constant in code
+# changes, so the layout is the same, which the second map confirms.
+glue() {
+    ( cd "$T/src" && emcc $OPT "${NHFLAGS[@]}" -DNH_JS_ASYNC -DNH_JS_RODATA_END="$1" \
+        -c jsglue.c -o "$OBJ/jsglue-async.o" )
+}
+link_game() {
+    emcc $OPT "${NOGLUE[@]}" "$OBJ/jsglue-async.o" "${LUAOBJS[@]}" -o "$B/nethack-c.mjs" \
+        "${LINKFLAGS[@]}" -Wl,--Map="$B/link.map" 2>&1 | grep -v 'WASM=0 is deprecated' || true
+}
+rodata_end() {   # map line: "<addr> <offset> <size> .rodata", in hex
+    local addr off size name
+    read -r addr off size name < <(grep -E '^ *[0-9a-f]+ +[0-9a-f]+ +[0-9a-f]+ +\.rodata$' "$B/link.map")
+    echo $((16#$addr + 16#$size))
+}
 
 echo "[6] link (wasm2js + Asyncify)"
-emcc $OPT "${NOGLUE[@]}" "$OBJ/jsglue-async.o" "${LUAOBJS[@]}" -o "$B/nethack-c.mjs" \
-    "${LINKFLAGS[@]}" 2>&1 | grep -v 'WASM=0 is deprecated' || true
+glue 0
+link_game
+RODATA_END=$(rodata_end)
+glue "$RODATA_END"
+link_game
+if [ "$(rodata_end)" != "$RODATA_END" ]; then
+    echo "[FAIL] .rodata moved between the two links" >&2
+    exit 1
+fi
+echo "    read-only data ends at $RODATA_END"
 cp "$B/nethack-c.mjs" "$ROOT/js/nethack-c.js"
 ls -la "$ROOT/js/nethack-c.js"
 echo "[ok] built js/nethack-c.js"
