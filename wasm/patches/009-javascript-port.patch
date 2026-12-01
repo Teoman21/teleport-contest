@@ -15,10 +15,29 @@ diff --git a/include/unixconf.h b/include/unixconf.h
  
  #ifndef NOSHELL
  #define SHELL /* do not delete the '!' command */
+diff --git a/src/cmd.c b/src/cmd.c
+--- a/src/cmd.c
++++ b/src/cmd.c
+@@ -5172,6 +5172,15 @@
+     /* affects readchar() behavior for ESC iff 'altmeta' option is On;
+        is always reset to otherInp by readchar() */
+     program_state.input_state = commandInp;
++#ifdef __EMSCRIPTEN__
++    /* JavaScript build: the next key read is a top-level command boundary
++       (the Phase II adapter reports phase 'command' there); the key read
++       clears the flag, so a count typed after it reads as 'prompt'. */
++    {
++        extern int js_cmd_boundary;
++        js_cmd_boundary = 1;
++    }
++#endif
+ 
+     if (!gc.Cmd.num_pad || (foo = readchar()) == gc.Cmd.spkeys[NHKF_COUNT]) {
+         /* if 'num_pad' is On then readchar() has just reset input_state;
 diff --git a/src/files.c b/src/files.c
 --- a/src/files.c
 +++ b/src/files.c
-@@ -1604,6 +1604,13 @@
+@@ -1617,6 +1617,13 @@
      boolean istty = WINDOWPORT(tty);
  #endif
  
@@ -35,7 +54,7 @@ diff --git a/src/files.c b/src/files.c
 diff --git a/src/mdlib.c b/src/mdlib.c
 --- a/src/mdlib.c
 +++ b/src/mdlib.c
-@@ -696,7 +696,13 @@
+@@ -706,7 +706,13 @@
      STOREOPTTEXT(optbuf);
      optbuf[0] = '\0';
      length = COLNO + 1; /* force 1st item onto new line */
@@ -52,7 +71,7 @@ diff --git a/src/mdlib.c b/src/mdlib.c
 diff --git a/src/nhlua.c b/src/nhlua.c
 --- a/src/nhlua.c
 +++ b/src/nhlua.c
-@@ -3103,7 +3103,13 @@
+@@ -3078,7 +3078,13 @@
          {
              const char *env_seed = nh_getenv("NETHACK_SEED");
              if (env_seed) {
@@ -108,7 +127,7 @@ diff --git a/src/rnd.c b/src/rnd.c
 diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 --- a/sys/unix/unixmain.c
 +++ b/sys/unix/unixmain.c
-@@ -818,7 +818,12 @@
+@@ -804,7 +804,12 @@
      {
          const char *env_seed = getenv("NETHACK_SEED");
          if (env_seed) {
@@ -124,7 +143,7 @@ diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 diff --git a/win/tty/termcap.c b/win/tty/termcap.c
 --- a/win/tty/termcap.c
 +++ b/win/tty/termcap.c
-@@ -688,11 +688,21 @@
+@@ -699,11 +699,23 @@
          int cx, cy;
          size_t scr_len = scr ? strlen(scr) : 0;
          nomux_get_cursor(&cx, &cy);
@@ -132,9 +151,11 @@ diff --git a/win/tty/termcap.c b/win/tty/termcap.c
 +        /* JavaScript build: hand the frame straight to the JS driver
 +           instead of writing an OSC marker to stdout. */
 +        {
-+            extern void js_screen_marker(int, int, int, int, const char *);
++            extern int js_cmd_boundary;
++            extern void js_screen_marker(int, int, int, int, const char *,
++                                         int, long);
 +            js_screen_marker(!strcmp(kind, "input"), nomux_seq, cx, cy,
-+                             scr ? scr : "");
++                             scr ? scr : "", js_cmd_boundary, svm.moves);
 +        }
 +#else
          fprintf(stdout, "\x1b]7777;KIND=%s;SEQ=%d;ANIM=%d;CX=%d;CY=%d;LEN=%zu\x07",
@@ -146,23 +167,3 @@ diff --git a/win/tty/termcap.c b/win/tty/termcap.c
      }
  }
  
-diff --git a/win/tty/wintty.c b/win/tty/wintty.c
---- a/win/tty/wintty.c
-+++ b/win/tty/wintty.c
-@@ -836,11 +836,15 @@
-     winid i;
- 
-     tty_suspend_nhwindows(str);
--#ifdef NOMUX_CAPTURE
-+#if defined(NOMUX_CAPTURE) && !defined(__EMSCRIPTEN__)
-     /* Raw output during suspend belongs to the teardown message stream.
-      * Do not let its shadow row counter leak into later post-window raw
-      * output such as topten.  The next raw_print will enter raw mode and
-      * clear the shadow at that actual terminal boundary. */
-+    /* [JavaScript build: left out.  This reset arrived on 2026-11-14,
-+     * after the public sessions were recorded; without it the final
-+     * "Be seeing you..." frame keeps the cursor on the row below the
-+     * text, as in sessions/seed0013-friday13-save-then-fullmoon-restore.] */
-     nomux_reset_raw_mode();
- #endif
-     /*

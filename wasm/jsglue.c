@@ -4,14 +4,14 @@
  * These things live here:
  *
  *   1. keystrokes:  tty input (unixconf.h maps tgetch to js_tgetch) asks
- *      the JS driver for the next key.  In the replay build (js/nethack-c.js)
- *      the driver answers at once; when the recorded keys run out it throws,
- *      which unwinds the whole C stack back to jsmain.js.  In the play build
- *      (js/nethack-c-play.js, compiled with NH_JS_ASYNC and Asyncify) the
- *      read awaits a promise, so the game pauses until a key arrives.
+ *      the JS driver for the next key.  The build is compiled with
+ *      NH_JS_ASYNC and Asyncify, so the read awaits a promise and the game
+ *      pauses until the driver (js/engine.js) hands it a key.
  *   2. screens:     the recorder's nomux shadow buffer is serialized in C
  *      (nomux_capture_screen) exactly as in the recordings; termcap.c hands
- *      each frame to the driver here instead of printing an OSC marker.
+ *      each frame to the driver here instead of printing an OSC marker,
+ *      with the turn counter and whether the key about to be read starts
+ *      a new command (cmd.c sets js_cmd_boundary in parse()).
  *   3. termcap:     the recorder linked macOS ncurses with TERM=xterm-256color.
  *      The tty code branches on those capabilities (color count, alt
  *      charset, clear-to-end-of-screen), so the same values are served
@@ -35,22 +35,31 @@ EM_JS(int, js_next_key, (void), {
 });
 #endif
 
+/* Set by parse() (cmd.c) just before it reads the first key of a command;
+   that one key read is a top-level command boundary. */
+int js_cmd_boundary = 0;
+
 int
 js_tgetch(void)
 {
-    return js_next_key();
+    int key = js_next_key();
+
+    js_cmd_boundary = 0;
+    return key;
 }
 
 /* ---- 2. screens ------------------------------------------------------- */
 
-EM_JS(void, js_frame, (int is_input, int seq, int cx, int cy, const char *scr), {
-    Module.nhFrame(is_input, seq, cx, cy, UTF8ToString(scr));
+EM_JS(void, js_frame, (int is_input, int seq, int cx, int cy, const char *scr,
+                       int at_command, long turn), {
+    Module.nhFrame(is_input, seq, cx, cy, UTF8ToString(scr), at_command, turn);
 });
 
 void
-js_screen_marker(int is_input, int seq, int cx, int cy, const char *scr)
+js_screen_marker(int is_input, int seq, int cx, int cy, const char *scr,
+                 int at_command, long turn)
 {
-    js_frame(is_input, seq, cx, cy, scr);
+    js_frame(is_input, seq, cx, cy, scr, at_command, turn);
 }
 
 /* ---- 3. termcap (xterm-256color, as served by macOS ncurses) ---------- */
@@ -257,11 +266,14 @@ CC_MD4_Final(unsigned char *md, CC_MD4_CTX *c)
 #undef errno
 int errno;
 
-/* ---- 5. clock: America/New_York, as the recorder ran ------------------ */
+/* ---- 5. clock: the recording's time zone ------------------------------ */
 /*
- * The recorder ran with TZ=America/New_York.  Emscripten would take the
- * zone from the host (the judge's may be UTC), so local time is computed
- * here, with the US daylight-saving rules for each era.
+ * Emscripten would take the zone from the host, so local time is computed
+ * here.  A Phase II session gives tzOffset (minutes west of UTC), which the
+ * driver passes as NETHACK_TZOFFSET; the recorder plays such a session in
+ * that fixed-offset zone (Etc/GMT+N), with no daylight saving.  Without it
+ * the zone is America/New_York, as Phase I's recorder ran, with the US
+ * daylight-saving rules for each era.
  *
  * time() is pinned to the moment the recorder build is dated (Sat May  2
  * 12:00:00 2026 UTC).  Only two things read the real clock: the patched
@@ -377,12 +389,50 @@ ny_is_dst(time_t t)
            && (long long) t < end * 86400 + 6 * 3600;
 }
 
+/* NETHACK_TZOFFSET, read once: minutes west of UTC, or none */
+static int tz_fixed = -1;
+static long tz_west_minutes = 0;
+
+static void
+tz_init(void)
+{
+    if (tz_fixed < 0) {
+        const char *ev = getenv("NETHACK_TZOFFSET");
+
+        tz_fixed = (ev && *ev);
+        if (tz_fixed)
+            tz_west_minutes = strtol(ev, (char **) 0, 10);
+    }
+}
+
+/* abbreviation of a fixed-offset zone, as tzdata names Etc/GMT+N: "-05" */
+static const char *
+fixed_zone_name(long off)
+{
+    static char name[8];
+
+    if (off == 0)
+        return "UTC";
+    snprintf(name, sizeof name, "%c%02ld", off < 0 ? '-' : '+',
+             (off < 0 ? -off : off) / 3600);
+    return name;
+}
+
 struct tm *
 localtime_r(const time_t *tp, struct tm *tm)
 {
     time_t t = *tp;
-    int dst = ny_is_dst(t);
-    long off = dst ? -4 * 3600L : -5 * 3600L;
+    int dst;
+    long off;
+
+    tz_init();
+    if (tz_fixed) {
+        dst = 0;
+        off = -tz_west_minutes * 60L;
+    } else {
+        dst = ny_is_dst(t);
+        off = dst ? -4 * 3600L : -5 * 3600L;
+    }
     long long lt = (long long) t + off;
     long long days = lt >= 0 ? lt / 86400 : -((-lt + 86399) / 86400);
     long long secs = lt - days * 86400, y;
@@ -400,7 +450,7 @@ localtime_r(const time_t *tp, struct tm *tm)
     tm->tm_yday = (int) (days - days_from_civil(y, 1, 1));
     tm->tm_isdst = dst;
     tm->__tm_gmtoff = off;
-    tm->__tm_zone = dst ? "EDT" : "EST";
+    tm->__tm_zone = tz_fixed ? fixed_zone_name(off) : dst ? "EDT" : "EST";
     return tm;
 }
 
@@ -426,7 +476,12 @@ mktime(struct tm *tm)
     mon -= 12 * (mon >= 0 ? mon / 12 : -((11 - mon) / 12));
     days = days_from_civil(y, (unsigned) mon + 1, 1) + (tm->tm_mday - 1);
     secs = days * 86400 + tm->tm_hour * 3600LL + tm->tm_min * 60LL + tm->tm_sec;
-    if (tm->tm_isdst > 0) {
+    tz_init();
+    if (tz_fixed) {
+        /* one offset all year; the patched time_from_yyyymmddhhmmss()
+           copies tm_isdst 0 from localtime() in such a zone */
+        t = (time_t) (secs + tz_west_minutes * 60LL);
+    } else if (tm->tm_isdst > 0) {
         t = (time_t) (secs + 4 * 3600);
     } else if (tm->tm_isdst == 0) {
         t = (time_t) (secs + 5 * 3600);

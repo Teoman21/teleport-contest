@@ -23,7 +23,7 @@
 
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
@@ -188,7 +188,7 @@ function rcFor(name, char, opts, extra, wizard) {
     return lines.join('\n') + '\n';
 }
 
-function recipes() {
+export function recipes() {
     const out = [];
     let idx = 0;
     // 24 single-game sessions: every character, varied dates/seeds/options.
@@ -269,4 +269,6 @@ function main() {
     process.stderr.write(`${all.length - failed}/${all.length} recorded into ${OUT}\n`);
 }
 
-main();
+// Run only when executed directly (scripts/phase2-local-sessions.mjs imports
+// the recipes).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

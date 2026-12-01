@@ -34,7 +34,7 @@ export GIT_DIR="$G" GIT_WORK_TREE="$P"
 git init -q
 git -c gc.auto=0 add -A
 git -c user.email=build@local -c user.name=build commit -q -m baseline
-for p in "$ROOT"/nethack-c/patches/*.patch; do
+for p in "${NETHACK_PATCHES:-$ROOT/nethack-c/patches}"/*.patch; do
     ( cd "$P" && git apply --recount "$p" 2>/dev/null )
 done
 unset GIT_DIR GIT_WORK_TREE
