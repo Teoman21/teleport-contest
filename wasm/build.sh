@@ -105,6 +105,10 @@ fi
 fi
 cp "$ROOT/wasm/jsglue.c" "$T/src/jsglue.c"   # always fresh, even in link mode
 rm -f "$B/obj/nh/jsglue.o"
+# the extension host (phase2/extensions/API.md), also ours
+cp "$ROOT/wasm/ext.c" "$T/src/ext.c"
+cp "$ROOT/wasm/ext.h" "$T/include/ext.h"
+rm -f "$B/obj/nh/ext.o"
 [ "$MODE" = prepare ] && exit 0
 
 # --- 2. toolchain ----------------------------------------------------------
@@ -206,6 +210,7 @@ LINKFLAGS=(-sWASM=0 -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createNetHack
     -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=33554432
     -sSTACK_SIZE=1048576 -sSUPPORT_LONGJMP=emscripten -sEXIT_RUNTIME=1
     -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,UTF8ToString,HEAPU8,Asyncify,stackSave,stackRestore
+    -sEXPORTED_FUNCTIONS=_main,_malloc,_free
     -sINVOKE_RUN=0 -sDYNAMIC_EXECUTION=0 --embed-file "$D@/nh"
     -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=262144)
 NOGLUE=()
@@ -221,8 +226,10 @@ glue() {
         -c jsglue.c -o "$OBJ/jsglue-async.o" )
 }
 link_game() {
+    rm -f "$B/nethack-c.mjs"
     emcc $OPT "${NOGLUE[@]}" "$OBJ/jsglue-async.o" "${LUAOBJS[@]}" -o "$B/nethack-c.mjs" \
         "${LINKFLAGS[@]}" -Wl,--Map="$B/link.map" 2>&1 | grep -v 'WASM=0 is deprecated' || true
+    [ -f "$B/nethack-c.mjs" ] || { echo "[FAIL] link" >&2; exit 1; }
 }
 rodata_end() {   # map line: "<addr> <offset> <size> .rodata", in hex
     local addr off size name

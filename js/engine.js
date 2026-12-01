@@ -21,6 +21,7 @@
 
 import createNetHack from './nethack-c.js';
 import { decodeFrame } from './screen.js';
+import { ExtensionHost } from './extensions.js';
 
 export const HACKDIR = '/nh';               // the game's install directory
 const RNGLOG = '/tmp/rng.log';               // the recorder patches' PRNG log
@@ -180,7 +181,8 @@ export class NethackEngine {
         this.storage = storage;
         const { rc, mods } = takeModsOption(config.nethackrc);
         this.nethackrc = rc;
-        this.modsOption = mods;
+        // the configured extension modules (phase2/extensions/API.md)
+        this.extensions = new ExtensionHost(config.jsModules, mods);
         this.M = null;
         this.exited = false;
         this.turn = 0;
@@ -305,9 +307,11 @@ export class NethackEngine {
             nhFrame: (isInput, _seq, col, row, payload, atCommand, turn) =>
                 this.onFrame(isInput, col, row, payload, atCommand, turn),
             nhExtCmd: (line) => (this.onExtendedCommand?.(line) ? 1 : 0),
+            nhExt: this.extensions,
             onExit: () => this.onExit(),
             onAbort: () => this.onExit(),
         });
+        this.extensions.attach(this.M);
         const { FS } = this.M;
         FS.mkdirTree(this.homeDir());
         FS.mkdirTree('/tmp');

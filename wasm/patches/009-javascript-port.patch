@@ -1,3 +1,118 @@
+diff --git a/include/artilist.h b/include/artilist.h
+--- a/include/artilist.h
++++ b/include/artilist.h
+@@ -46,7 +46,11 @@
+ #define     POIS(a,b)   {0,AD_DRST,a,b}         /* poison */
+ /* clang-format on */
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++static NEARDATA struct artifact artilist[NROFARTIFACTS + 2 + EXT_MAX_ARTS] = {
++#else
+ static NEARDATA struct artifact artilist[] = {
++#endif
+ #endif /* MAKEDEFS_C || MDLIB_C */
+ 
+     /* Artifact cost rationale:
+diff --git a/include/config.h b/include/config.h
+--- a/include/config.h
++++ b/include/config.h
+@@ -387,8 +387,8 @@
+ 
+ #if defined(UNIX) && !defined(ZLIB_COMP) && !defined(COMPRESS)
+ /* path and file name extension for compression program */
+-#define COMPRESS "/usr/bin/compress" /* Lempel-Ziv compression */
+-#define COMPRESS_EXTENSION ".Z"      /* compress's extension */
++/* #define COMPRESS "/usr/bin/compress" -- disabled for recording */ /* Lempel-Ziv compression */
++/* #define COMPRESS_EXTENSION ".Z" -- disabled for recording */      /* compress's extension */
+ /* An example of one alternative you might want to use: */
+ /* #define COMPRESS "/usr/local/bin/gzip" */ /* FSF gzip compression */
+ /* #define COMPRESS_EXTENSION ".gz" */       /* normal gzip extension */
+@@ -740,4 +740,11 @@
+ #endif /* DUMPLOG_MSG_COUNT */
+ #endif
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++/* room kept after the native types for extension module types */
++#define EXT_MAX_OBJS 32
++#define EXT_MAX_MONS 32
++#define EXT_MAX_ARTS 8
++#endif
++
+ #endif /* CONFIG_H */
+diff --git a/include/decl.h b/include/decl.h
+--- a/include/decl.h
++++ b/include/decl.h
+@@ -1175,7 +1175,11 @@
+     mapseen *mapseenchn; /*DUNGEON_OVERVIEW*/
+     /* decl.c */
+     long moves; /* turn counter */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    struct mvitals mvitals[NUMMONS + EXT_MAX_MONS];
++#else
+     struct mvitals mvitals[NUMMONS];
++#endif
+ };
+ 
+ struct instance_globals_saved_n {
+diff --git a/include/display.h b/include/display.h
+--- a/include/display.h
++++ b/include/display.h
+@@ -193,8 +193,15 @@
+  * If hallucinating, choose a random object/monster, otherwise, use the one
+  * given. Use the given rng to handle hallucination.
+  */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++#define what_obj(obj, rng) (Hallucination ? random_object(rng) \
++                                          : ext_glyph_obj(obj))
++#define what_mon(mon, rng) (Hallucination ? random_monster(rng) \
++                                          : ext_glyph_mon(mon))
++#else
+ #define what_obj(obj, rng) (Hallucination ? random_object(rng) : obj)
+ #define what_mon(mon, rng) (Hallucination ? random_monster(rng) : mon)
++#endif
+ 
+ /*
+  * newsym_rn2
+diff --git a/include/hack.h b/include/hack.h
+--- a/include/hack.h
++++ b/include/hack.h
+@@ -1633,6 +1633,10 @@
+ #endif /* RNGLOG_IN_RND_C */
+ 
+ #endif  /* RECOVER_C */
++
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++#include "ext.h"
++#endif
+ 
+ #endif /* HACK_H */
+ 
+diff --git a/include/objclass.h b/include/objclass.h
+--- a/include/objclass.h
++++ b/include/objclass.h
+@@ -184,8 +184,8 @@
+     MAXSPELL       = (LAST_SPELL - FIRST_SPELL + 1),
+ };
+ 
+-extern NEARDATA struct objclass objects[NUM_OBJECTS + 1];
+-extern NEARDATA struct objdescr obj_descr[NUM_OBJECTS + 1];
++extern NEARDATA struct objclass objects[];
++extern NEARDATA struct objdescr obj_descr[];
+ 
+ #define OBJ_NAME(obj) (obj_descr[(obj).oc_name_idx].oc_name)
+ #define OBJ_DESCR(obj) (obj_descr[(obj).oc_descr_idx].oc_descr)
+diff --git a/include/permonst.h b/include/permonst.h
+--- a/include/permonst.h
++++ b/include/permonst.h
+@@ -79,7 +79,7 @@
+ 
+ #define NORMAL_SPEED 12
+ 
+-extern NEARDATA struct permonst mons[NUMMONS + 1]; /* the master list of
++extern NEARDATA struct permonst mons[]; /* the master list of
+                                                     * monster types */
+ 
+ #endif /* PERMONST_H */
 diff --git a/include/unixconf.h b/include/unixconf.h
 --- a/include/unixconf.h
 +++ b/include/unixconf.h
@@ -15,13 +130,120 @@ diff --git a/include/unixconf.h b/include/unixconf.h
  
  #ifndef NOSHELL
  #define SHELL /* do not delete the '!' command */
+diff --git a/src/allmain.c b/src/allmain.c
+--- a/src/allmain.c
++++ b/src/allmain.c
+@@ -562,6 +562,9 @@
+         nhl_pcall_handle(gl.luacore, 1, 0, "moveloop_core", NHLpa_panic);
+         lua_settop(gl.luacore, 0);
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_hook_end_turn();
++#endif
+ }
+ 
+ staticfn void
+@@ -801,6 +804,11 @@
+         svm.mvitals[i].mvflags = mons[i].geno & G_NOCORPSE;
+ 
+     init_objects(); /* must be before u_init() */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    /* the selection is final and nothing is made yet: install the enabled
++       extension modules (their types follow the named native ones) */
++    ext_load_modules();
++#endif
+ 
+     flags.pantheon = -1; /* role_init() will reset this */
+     role_init();         /* must be before init_dungeons(), u_init(),
+diff --git a/src/artifact.c b/src/artifact.c
+--- a/src/artifact.c
++++ b/src/artifact.c
+@@ -67,10 +67,15 @@
+ 
+ /* array of flags tracking which artifacts exist, indexed by ART_xx;
+    ART_xx values are 1..N, element [0] isn't used; no terminator needed */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++static struct arti_info artiexist[1 + NROFARTIFACTS + EXT_MAX_ARTS];
++static xint16 artidisco[NROFARTIFACTS + EXT_MAX_ARTS];
++#else
+ static struct arti_info artiexist[1 + NROFARTIFACTS];
+ /* discovery list; for N discovered artifacts, the first N entries are ART_xx
+    values in discovery order, the remaining (NROFARTIFACTS-N) slots are 0 */
+ static xint16 artidisco[NROFARTIFACTS];
++#endif
+ /* note: artiexist[] and artidisco[] don't need to be in struct ga; they
+  * get explicitly initialized at game start so don't need to be part of
+  * bulk re-init if game restart ever gets implemented.  They are saved
+@@ -83,6 +88,30 @@
+ staticfn void hack_artifacts(void);
+ 
+ /* handle some special cases; must be called after u_init() */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++/* An extension module's artifact, before artilist's terminator (API.md
++   content.artifacts): never generated, no role, no powers of its own. */
++int
++ext_add_artilist(short otyp, const char *name, long cost)
++{
++    int m = NROFARTIFACTS + 1 + ext_narts;
++    struct artifact *a = &artilist[m];
++
++    if (ext_narts >= EXT_MAX_ARTS)
++        return -1;
++    (void) memset((genericptr_t) a, 0, sizeof *a);
++    a->otyp = otyp;
++    a->name = name;
++    a->spfx = SPFX_NOGEN | SPFX_RESTR;
++    a->alignment = A_NONE;
++    a->role = NON_PM;
++    a->race = NON_PM;
++    a->cost = cost >= 0 ? cost : (long) objects[otyp].oc_cost;
++    a->acolor = NO_COLOR;
++    return m;
++}
++#endif
++
+ staticfn void
+ hack_artifacts(void)
+ {
 diff --git a/src/cmd.c b/src/cmd.c
 --- a/src/cmd.c
 +++ b/src/cmd.c
-@@ -1116,6 +1116,18 @@
+@@ -476,7 +476,17 @@
+             return FALSE;
+         }
+         lua_settop(gl.luacore, 0);
++    }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    /* false vetoes the command; "handled" replaces its function */
++    switch (ext_hook_cmd_before(extcmd->ef_txt)) {
++    case EXT_FALSE:
++        return FALSE;
++    case EXT_HANDLED:
++        ext_cmd_handled = TRUE;
++        return TRUE;
+     }
++#endif
+ 
+     if (!wizard && (ecflags & WIZMODECMD)) {
+         pline(unavailcmd, extcmd->ef_txt);
+@@ -515,6 +525,12 @@
+         /* tell rhack() what command is actually executing */
+         ge.ext_tlist = &extcmdlist[idx];
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_cmd_handled) {
++            ext_cmd_handled = FALSE;
++            return ECMD_TIME;
++        }
++#endif
+         retval = (*func)();
+     } while (func == doextlist);
+ 
+@@ -1115,6 +1131,18 @@
+ {
      return ECMD_OK;
  }
- 
++
 +#ifdef __EMSCRIPTEN__
 +#include <emscripten.h>
 +/* The JavaScript driver keeps the undo history (js/undo.js).  It asks
@@ -33,11 +255,22 @@ diff --git a/src/cmd.c b/src/cmd.c
 +EMSCRIPTEN_KEEPALIVE int js_swap_yz(void) { return gc.Cmd.swap_yz; }
 +EMSCRIPTEN_KEEPALIVE void js_count_undo_conduct(void) { u.uconduct.reserved1++; }
 +#endif
-+
+ 
  /* #terrain command -- show known map, inspired by crawl's '|' command */
  staticfn int
- doterrain(void)
-@@ -5172,6 +5184,15 @@
+@@ -3782,6 +3810,11 @@
+                 if ((tlist->flags & CMD_INSANE) != 0)
+                     iflags.sanity_no_check = iflags.sanity_check;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++                if (ext_cmd_handled) /* an extension's cmd_before did it */
++                    ext_cmd_handled = FALSE, res = ECMD_TIME;
++                else
++#endif
+                 res = (*func)(); /* perform the command */
+                 /* if 'func' is doextcmd(), 'tlist' is for Cmd.commands['#']
+                    rather than for the command that doextcmd() just ran;
+@@ -5172,6 +5205,15 @@
      /* affects readchar() behavior for ESC iff 'altmeta' option is On;
         is always reset to otherInp by readchar() */
      program_state.input_state = commandInp;
@@ -53,6 +286,126 @@ diff --git a/src/cmd.c b/src/cmd.c
  
      if (!gc.Cmd.num_pad || (foo = readchar()) == gc.Cmd.spkeys[NHKF_COUNT]) {
          /* if 'num_pad' is On then readchar() has just reset input_state;
+diff --git a/src/display.c b/src/display.c
+--- a/src/display.c
++++ b/src/display.c
+@@ -2693,6 +2693,10 @@
+     }
+     glyphinfo->ttychar = gs.showsyms[glyphinfo->gm.sym.symidx];
+     glyphinfo->glyph = glyph;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_ndescs)
++        ext_desc_glyphinfo(x, y, glyph, glyphinfo);
++#endif
+ }
+ 
+ /*
+diff --git a/src/do.c b/src/do.c
+--- a/src/do.c
++++ b/src/do.c
+@@ -1311,6 +1311,10 @@
+     }
+ 
+     if (!stway || (stway && !stway->up)) {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_hook_hero_climb() == EXT_FALSE)
++            return ECMD_TIME;
++#endif
+         You_cant("go up here.");
+         return ECMD_OK;
+     }
+@@ -1510,6 +1514,9 @@
+             was_in_W_tower = In_W_tower(u.ux, u.uy, &u.uz),
+             familiar = FALSE,
+             new = FALSE; /* made a new level? */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    d_level ext_from;
++#endif
+     struct monst *mtmp;
+     char whynot[BUFSZ];
+     int dist = depth(newlevel) - depth(&u.uz);
+@@ -1607,6 +1614,11 @@
+         nhl_pcall_handle(gl.luacore, 1, 0, "goto_level", NHLpa_panic);
+         lua_settop(gl.luacore, 0);
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_hook_level_leave();
++    ext_clear_reflections();
++    assign_level(&ext_from, &u.uz);
++#endif
+ 
+     /* tethered movement makes level change while trapped feasible */
+     if (u.utrap && u.utraptype == TT_BURIEDBALL)
+@@ -2012,6 +2024,10 @@
+     }
+ 
+     (void) pickup(1);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (!program_state.gameover)
++        ext_hook_level_travel(&ext_from, new);
++#endif
+     return;
+ }
+ 
+diff --git a/src/dungeon.c b/src/dungeon.c
+--- a/src/dungeon.c
++++ b/src/dungeon.c
+@@ -8,6 +8,13 @@
+ #include "dlb.h"
+ 
+ #define DUNGEON_FILE "dungeon.lua"
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++#define DNAME(dnum) ext_dname(dnum)          /* the branch's displayName */
++#define PROTONAME(proto) ext_proto_name(proto)
++#else
++#define DNAME(dnum) (svd.dungeons[dnum].dname)
++#define PROTONAME(proto) (proto)
++#endif
+ 
+ #define X_START "x-strt"
+ #define X_LOCATE "x-loca"
+@@ -1285,6 +1292,9 @@
+     svs.sp_levchn = (s_level *) 0;
+ 
+     lua_settop(L, 0);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_rewrite_dungeon(L);
++#endif
+ 
+     lua_getglobal(L, "dungeon");
+     if (!lua_istable(L, -1))
+@@ -2310,7 +2320,7 @@
+             Sprintf(buf, "%c %s to %s: %d",
+                     bymenu ? chr_u_on_lvl(&br->end1) : ' ',
+                     br_string(br->type),
+-                    svd.dungeons[br->end2.dnum].dname, depth(&br->end1));
++                    DNAME(br->end2.dnum), depth(&br->end1));
+             if (bymenu)
+                 tport_menu(win, buf, lchoices_p, &br->end1,
+                            unreachable_level(&br->end1, FALSE));
+@@ -2347,11 +2357,11 @@
+         descr = unplaced ? "depth" : "level";
+         nlev = dptr->num_dunlevs;
+         if (nlev > 1)
+-            Snprintf(buf, sizeof buf, "%s: %s %d to %d", dptr->dname,
++            Snprintf(buf, sizeof buf, "%s: %s %d to %d", DNAME(i),
+                      makeplural(descr), dptr->depth_start,
+                      dptr->depth_start + nlev - 1);
+         else
+-            Snprintf(buf, sizeof buf, "%s: %s %d", dptr->dname,
++            Snprintf(buf, sizeof buf, "%s: %s %d", DNAME(i),
+                      descr, dptr->depth_start);
+ 
+         /* Most entrances are uninteresting. */
+@@ -2381,7 +2391,7 @@
+ 
+             Sprintf(buf, "%c %s: %d",
+                     chr_u_on_lvl(&slev->dlevel),
+-                    slev->proto, depth(&slev->dlevel));
++                    PROTONAME(slev->proto), depth(&slev->dlevel));
+             if (Is_stronghold(&slev->dlevel))
+                 Sprintf(eos(buf), " (tune %s)", svt.tune);
+             if (bymenu)
 diff --git a/src/files.c b/src/files.c
 --- a/src/files.c
 +++ b/src/files.c
@@ -70,6 +423,41 @@ diff --git a/src/files.c b/src/files.c
  #ifdef COMPRESS_EXTENSION
      xtra = COMPRESS_EXTENSION;
  #else
+diff --git a/src/hack.c b/src/hack.c
+--- a/src/hack.c
++++ b/src/hack.c
+@@ -2841,13 +2841,31 @@
+         }
+ 
+         if (!test_move(u.ux, u.uy, x - u.ux, y - u.uy, DO_MOVE)) {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            (void) ext_hook_move("hero_bump", x, y);
++#endif
+             if (!svc.context.door_opened) {
+                 svc.context.move = 0;
+                 nomul(0);
+             }
+             return;
+         }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        {
++            coordxy ox = u.ux, oy = u.uy;
+ 
++            if (ext_hook_move("hero_step", x, y) == EXT_FALSE) {
++                svc.context.move = 0;
++                nomul(0);
++                return;
++            }
++            if (u.ux != ox || u.uy != oy) /* a listener moved the hero */
++                return;
++        }
++        if (ext_float_at(x, y))
++            ; /* floating support: no dangerous-swim question */
++        else
++#endif
+         /* Is it dangerous to swim in water or lava? */
+         if (swim_move_danger(x, y)) {
+             svc.context.move = 0;
 diff --git a/src/insight.c b/src/insight.c
 --- a/src/insight.c
 +++ b/src/insight.c
@@ -106,10 +494,58 @@ diff --git a/src/mdlib.c b/src/mdlib.c
      opt_out_words(buf, &length);
      for (i = 0; i < SIZE(build_opts); i++) {
  #if !defined(MAKEDEFS_C) && defined(FOR_RUNTIME)
+diff --git a/src/monst.c b/src/monst.c
+--- a/src/monst.c
++++ b/src/monst.c
+@@ -66,12 +66,16 @@
+ 
+ void monst_globals_init(void); /* in hack.h but we're using config.h */
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++struct permonst mons[SIZE(mons_init) + EXT_MAX_MONS];
++#else
+ struct permonst mons[SIZE(mons_init)];
++#endif
+ 
+ void
+ monst_globals_init(void)
+ {
+-    memcpy(mons, mons_init, sizeof mons);
++    memcpy(mons, mons_init, sizeof mons_init);
+     return;
+ }
+ 
 diff --git a/src/nhlua.c b/src/nhlua.c
 --- a/src/nhlua.c
 +++ b/src/nhlua.c
-@@ -3078,7 +3078,13 @@
+@@ -405,6 +405,15 @@
+     return 'x';
+ }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++/* api.map.getmap's mapchr */
++char
++ext_typ2chr(schar typ)
++{
++    return splev_typ2chr(typ);
++}
++#endif
++
+ DISABLE_WARNING_UNREACHABLE_CODE
+ 
+ /* local t = nh.gettrap(x,y); */
+@@ -2562,6 +2571,10 @@
+         ret = FALSE;
+         goto give_up;
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_build_level(L, name))
++        goto give_up;
++#endif
+ 
+     if (!nhl_loadlua(L, name)) {
+         ret = FALSE;
+@@ -3078,7 +3091,13 @@
          {
              const char *env_seed = nh_getenv("NETHACK_SEED");
              if (env_seed) {
@@ -123,6 +559,58 @@ diff --git a/src/nhlua.c b/src/nhlua.c
                  lua_getfield(L, -1, "randomseed");
                  lua_pushinteger(L, (lua_Integer) seed);
                  lua_call(L, 1, 0);
+diff --git a/src/objects.c b/src/objects.c
+--- a/src/objects.c
++++ b/src/objects.c
+@@ -25,14 +25,19 @@
+ 
+ void objects_globals_init(void); /* in hack.h but we're using config.h */
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++struct objdescr obj_descr[SIZE(obj_descr_init) + EXT_MAX_OBJS];
++struct objclass objects[SIZE(obj_init) + EXT_MAX_OBJS];
++#else
+ struct objdescr obj_descr[SIZE(obj_descr_init)];
+ struct objclass objects[SIZE(obj_init)];
++#endif
+ 
+ void
+ objects_globals_init(void)
+ {
+-    memcpy(obj_descr, obj_descr_init, sizeof(obj_descr));
+-    memcpy(objects, obj_init, sizeof(objects));
++    memcpy(obj_descr, obj_descr_init, sizeof(obj_descr_init));
++    memcpy(objects, obj_init, sizeof(obj_init));
+ }
+ 
+ /*objects.c*/
+diff --git a/src/pager.c b/src/pager.c
+--- a/src/pager.c
++++ b/src/pager.c
+@@ -740,6 +740,12 @@
+         aligntyp algn;
+         short symidx = glyph_to_cmap(glyph);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        /* a map description reads in place of the symbol's explanation */
++        if (ext_desc_text(x, y))
++            Strcpy(buf, ext_desc_text(x, y));
++        else
++#endif
+         switch (symidx) {
+         case S_altar:
+             amsk = altarmask_at(x, y);
+@@ -1588,6 +1594,10 @@
+            we could add one below but reinstating the prefix here is better */
+         Sprintf(out_str, "%scan be many things", prefix);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (looked && glyph_is_cmap(glyph) && ext_desc_text(cc.x, cc.y))
++        need_to_look = TRUE;
++#endif
+  didlook:
+     if (looked) {
+         struct permonst *pm = (struct permonst *) 0;
 diff --git a/src/rnd.c b/src/rnd.c
 --- a/src/rnd.c
 +++ b/src/rnd.c
@@ -162,6 +650,84 @@ diff --git a/src/rnd.c b/src/rnd.c
  }
  
  staticfn int
+diff --git a/src/role.c b/src/role.c
+--- a/src/role.c
++++ b/src/role.c
+@@ -2258,7 +2258,13 @@
+            shorten prompt; it will be "Shall I pick ... for you? [ynaq] "
+            with final space appended by yn_function() [for tty at least] */
+         do {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            ext_selector_armed = TRUE;
++#endif
+             pick4u = yn_function(prompt, (char *) 0, '\0', FALSE);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            ext_selector_armed = FALSE;
++#endif
+             pick4u = lowc(pick4u);
+             if (pick4u == '\033' || pick4u == 'q') /* handle [q] */
+                 goto setup_done;
+diff --git a/src/sp_lev.c b/src/sp_lev.c
+--- a/src/sp_lev.c
++++ b/src/sp_lev.c
+@@ -3167,8 +3167,11 @@
+ {
+     int i, mgend = NEUTRAL;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if ((i = ext_monster_by_id(s)) < 0)
++#endif
+     i = name_to_monplus(s, (const char **) 0, &mgend);
+-    if (i >= LOW_PM && i < NUMMONS) {
++    if (i >= LOW_PM && i < NUMMONS + EXT_NMONS) {
+         if (is_male(&mons[i]) || is_female(&mons[i]))
+             mgend = is_female(&mons[i]) ? FEMALE : MALE;
+         else
+@@ -3510,6 +3513,10 @@
+ 
+         if (class == MAXOCLASSES)
+             class = 0;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if ((i = ext_object_by_id(s)) >= 0)
++            return i;
++#endif
+ 
+         if (strstri(s, " of ")) {
+             for (i = 0; class_prefixes[i].prefix; i++) {
+@@ -3765,6 +3772,9 @@
+         quancnt--;
+     } while ((quancnt > 0) && ((tmpobj.id > STRANGE_OBJECT)
+                                && !objects[tmpobj.id].oc_merge));
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_last_obj = otmp; /* for a contents callback */
++#endif
+ 
+     if (lua_type(L, -1) == LUA_TFUNCTION) {
+         lua_remove(L, -2);
+@@ -3777,6 +3787,9 @@
+         spo_pop_container();
+ 
+     Free(tmpobj.name.str);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    ext_last_obj = otmp; /* api.des.object's result */
++#endif
+ 
+     nhl_push_obj(L, otmp);
+ 
+diff --git a/src/version.c b/src/version.c
+--- a/src/version.c
++++ b/src/version.c
+@@ -202,6 +202,10 @@
+         *--p = ' ';
+         putstr(win, 0, p);
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if ((p = ext_version_line()) != 0)
++        putstr(win, 0, p);
++#endif
+ 
+     if (use_dlb) {
+         f = dlb_fopen(OPTIONS_USED, "r");
 diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 --- a/sys/unix/unixmain.c
 +++ b/sys/unix/unixmain.c
@@ -244,5 +810,37 @@ diff --git a/win/tty/termcap.c b/win/tty/termcap.c
          fflush(stdout);
 +#endif
      }
+ }
+ 
+diff --git a/win/tty/wintty.c b/win/tty/wintty.c
+--- a/win/tty/wintty.c
++++ b/win/tty/wintty.c
+@@ -685,7 +685,14 @@
+         tty_curs(BASE_WINDOW, (int) (sizeof who_are_you),
+                  wins[BASE_WINDOW]->cury - 1);
+         ct = 0;
+-        while ((c = tty_nhgetch()) != '\n') {
++        while ((
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++                ext_selector_armed = (ct == 0),
++#endif
++                c = tty_nhgetch()) != '\n') {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++            ext_selector_armed = FALSE;
++#endif
+             if (c == EOF)
+                 c = '\033';
+             if (c == '\r')
+@@ -4195,6 +4202,12 @@
+         print_vt_code2(AVTC_SELECT_WINDOW, tmp);
+     }
+ #endif /* TTY_TILES_ESCCODES */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    /* `?` at "Who are you?" or "Shall I pick ...": the Game extensions
++       selector, after which the prompt reads its key again */
++    if (i == '?' && ext_selector_armed && ext_selector())
++        return tty_nhgetch();
++#endif
+     return i;
  }
  
