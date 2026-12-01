@@ -90,6 +90,10 @@ sed -i.bak \
     -e 's|^#define COMPRESS_EXTENSION "\.Z"|/* #define COMPRESS_EXTENSION ".Z" -- disabled for recording */|' \
     "$T/include/config.h"
 rm -f "$T/include/config.h.bak"
+# ... and #version names /dev/urandom, as the Linux reference build does
+sed -i.bak -e 's|^\(# *define DEV_RANDOM\) "/dev/random"|\1 "/dev/urandom"|' \
+    "$T/include/unixconf.h"
+rm -f "$T/include/unixconf.h.bak"
 # The Phase II tree ships include/nhlua.h; the 5.0.0 release had the top
 # Makefile generate it.
 if [ ! -f "$UPSTREAM/include/nhlua.h" ]; then

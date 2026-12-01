@@ -106,8 +106,8 @@ The game is the reference C, compiled to plain JavaScript
    reloads the 30 local sessions at many boundaries and plays on from each
    (178/178 at every 25 keys).
 4. `node phase2/run-example.mjs`: the kit's worked example (all four
-   features). It stops at screen 26, `#version`'s "/dev/urandom" (the
-   reference build's DEV_RANDOM; ours says /dev/random).
+   features). It stops at screen 161, a Quendor frame (a hidden cave spider
+   after the box slides back) that our uninterrupted game shows the same way.
 5. A mismatch means the environment differs from the recorder's: clock,
    terminal, files, options, capture timing.
 
@@ -125,6 +125,10 @@ The game is the reference C, compiled to plain JavaScript
   engine takes it out of the rc, keeping the line count.
 - The recorder's sysconf sets `GREPPATH=/usr/bin/grep`, which the game
   checks exists; our file system has none, so `wasm/sysconf` leaves it out.
+- The Phase II reference build is a Linux one: `#version` names
+  /dev/urandom as the seed source (phase2/example). `wasm/build.sh` and
+  `nethack-c/build-recorder.sh` both set DEV_RANDOM so (macOS picks
+  /dev/random); the local sessions were re-recorded with it.
 - Phase II recordings include upstream's `nomux_reset_raw_mode()` (Phase I's
   predated it).
 

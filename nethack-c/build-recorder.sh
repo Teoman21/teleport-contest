@@ -137,6 +137,14 @@ if grep -q '^#define COMPRESS ' include/config.h; then
     echo "[FAIL] could not disable COMPRESS in include/config.h" >&2
     exit 1
 fi
+# The reference recordings come from a Linux build, whose #version reports
+# its strong seed source as /dev/urandom (phase2/example); unixconf.h
+# picks /dev/random for macOS.  The seed itself is NETHACK_SEED.
+sed -i.bak -e 's|^\(# *define DEV_RANDOM\) "/dev/random"|\1 "/dev/urandom"|' include/unixconf.h
+if grep -q 'define DEV_RANDOM "/dev/random"' include/unixconf.h; then
+    echo "[FAIL] could not set DEV_RANDOM in include/unixconf.h" >&2
+    exit 1
+fi
 
 # --- Step 4: Lua (NetHack 5.0 dependency) ---
 # The reference source carries Lua in nhlua/lua and the main build makes it;
