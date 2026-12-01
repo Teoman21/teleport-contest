@@ -34,6 +34,8 @@ extern int ext_level_index(d_level *);
 extern const char *ext_level_id(d_level *);
 extern void ext_name_branch(void);
 extern const char *ext_branch_noun(void);
+extern const char *ext_branch_title(void);
+extern void ext_history_answer(char);  /* topl.c */
 extern const char *ext_proto_name(const char *);
 extern boolean ext_float_at(coordxy, coordxy);
 extern void ext_clear_reflections(void);
@@ -76,5 +78,6 @@ extern const char *ext_magic_kind(int);
 extern boolean ext_ray_refused(struct monst *, int);
 extern int ext_monster_before(struct monst *);
 extern void ext_monster_after(struct monst *);
+extern void ext_livesnap_leave_level(void); /* livesnap.c */
 
 #endif /* EXT_H */

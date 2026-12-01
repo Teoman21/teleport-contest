@@ -12,13 +12,12 @@
 
 import { NethackEngine } from './js/engine.js';
 import { UndoSession } from './js/undo.js';
+import { exportSession } from './js/livesnap.js';
 
 function openSession(engine, undo) {
     return {
         step: (key) => undo.step(key),
-        exportLivesnap: async () => {
-            throw new Error('Livesnap export is not implemented yet');
-        },
+        exportLivesnap: async () => exportSession(engine),
         close: async () => engine.close(),
     };
 }

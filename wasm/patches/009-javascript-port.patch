@@ -133,7 +133,20 @@ diff --git a/include/unixconf.h b/include/unixconf.h
 diff --git a/src/allmain.c b/src/allmain.c
 --- a/src/allmain.c
 +++ b/src/allmain.c
-@@ -562,6 +562,9 @@
+@@ -167,7 +167,12 @@
+ static int mvl_abort_lev;
+ #endif
+ static int mvl_wtcap = 0;
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define mvl_change ext_mvl_change
++extern int mvl_change;
++#else
+ static int mvl_change = 0;
++#endif
+ 
+ void
+ moveloop_core(void)
+@@ -562,6 +567,9 @@
          nhl_pcall_handle(gl.luacore, 1, 0, "moveloop_core", NHLpa_panic);
          lua_settop(gl.luacore, 0);
      }
@@ -143,7 +156,7 @@ diff --git a/src/allmain.c b/src/allmain.c
  }
  
  staticfn void
-@@ -801,6 +804,11 @@
+@@ -801,6 +809,11 @@
          svm.mvitals[i].mvflags = mons[i].geno & G_NOCORPSE;
  
      init_objects(); /* must be before u_init() */
@@ -200,7 +213,7 @@ diff --git a/src/artifact.c b/src/artifact.c
  /* note: artiexist[] and artidisco[] don't need to be in struct ga; they
   * get explicitly initialized at game start so don't need to be part of
   * bulk re-init if game restart ever gets implemented.  They are saved
-@@ -83,6 +88,50 @@
+@@ -83,6 +88,68 @@
  staticfn void hack_artifacts(void);
  
  /* handle some special cases; must be called after u_init() */
@@ -238,6 +251,24 @@ diff --git a/src/artifact.c b/src/artifact.c
 +        = ai->rndm = 0;
 +}
 +
++/* artiexist[m]'s nine bits, in FIELDS.md 11.3 order */
++void
++ext_artifact_bits(int m, boolean *b)
++{
++    struct arti_info *ai = &artiexist[m];
++
++    b[0] = ai->exists, b[1] = ai->found, b[2] = ai->gift, b[3] = ai->wish;
++    b[4] = ai->named, b[5] = ai->viadip, b[6] = ai->lvldef, b[7] = ai->bones;
++    b[8] = ai->rndm;
++}
++
++/* the i-th discovered artifact, or 0 */
++int
++ext_artifact_discovered(int i)
++{
++    return (i >= 0 && i < NROFARTIFACTS + EXT_MAX_ARTS) ? artidisco[i] : 0;
++}
++
 +boolean
 +ext_artifact_kept(int m)
 +{
@@ -251,7 +282,7 @@ diff --git a/src/artifact.c b/src/artifact.c
  staticfn void
  hack_artifacts(void)
  {
-@@ -1739,7 +1788,11 @@
+@@ -1739,7 +1806,11 @@
       * invoke power, and a (theoretical) artifact one that doesn't have an
       * invoke power */
      if (obj->otyp == CRYSTAL_BALL)
@@ -263,10 +294,11 @@ diff --git a/src/artifact.c b/src/artifact.c
  
      return GETOBJ_EXCLUDE;
  }
-@@ -2137,6 +2190,19 @@
+@@ -2136,7 +2207,20 @@
+     if (!obj) {
          impossible("arti_invoke without obj");
          return ECMD_OK;
-     }
++    }
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +    if (ext_invokable(obj)) { /* invoking it is its module's business */
 +        switch (ext_hook_object_used(obj, "invoke")) {
@@ -278,7 +310,7 @@ diff --git a/src/artifact.c b/src/artifact.c
 +        }
 +        pline1(nothing_happens);
 +        return ECMD_TIME;
-+    }
+     }
 +#endif
      oart = get_artifact(obj);
      if (oart == &artilist[ART_NONARTIFACT] || !oart->inv_prop) {
@@ -426,7 +458,18 @@ diff --git a/src/do.c b/src/do.c
  
      /* tethered movement makes level change while trapped feasible */
      if (u.utrap && u.utraptype == TT_BURIEDBALL)
-@@ -2012,6 +2024,10 @@
+@@ -1663,6 +1675,10 @@
+     } else {
+         free_luathemes(leaving_tutorial ? tut_themes : most_themes);
+     }
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++    if (!cant_go_back)
++        ext_livesnap_leave_level(); /* the level's record, as it is left */
++#endif
+     save_mode = nhfp->mode;
+     nhfp->mode = cant_go_back ? FREEING : (WRITING | FREEING);
+     savelev(nhfp, ledger_no(&u.uz));
+@@ -2012,6 +2028,10 @@
      }
  
      (void) pickup(1);
@@ -437,7 +480,7 @@ diff --git a/src/do.c b/src/do.c
      return;
  }
  
-@@ -2111,6 +2127,9 @@
+@@ -2111,6 +2131,9 @@
                  newsym(u.ux, u.uy);
              }
          }
@@ -505,6 +548,56 @@ diff --git a/src/dungeon.c b/src/dungeon.c
              if (Is_stronghold(&slev->dlevel))
                  Sprintf(eos(buf), " (tune %s)", svt.tune);
              if (bymenu)
+@@ -3785,3 +3796,17 @@
+ #undef ADDTOBUF
+ 
+ /*dungeon.c*/
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++/* add_branch()'s counter: the number of branches made */
++long
++ext_branch_count(void)
++{
++    branch *br;
++    long n = 0;
++
++    for (br = svb.branches; br; br = br->next)
++        n++;
++    return n;
++}
++#endif
+diff --git a/src/eat.c b/src/eat.c
+--- a/src/eat.c
++++ b/src/eat.c
+@@ -762,7 +762,12 @@
+ staticfn boolean
+ maybe_cannibal(int pm, boolean allowmsg)
+ {
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define ate_brains ext_ate_brains
++    extern long ate_brains;
++#else
+     static NEARDATA long ate_brains = 0L;
++#endif
+     struct permonst *fptr = &mons[pm]; /* food type */
+ 
+     /* when poly'd into a mind flayer, multiple tentacle hits in one
+@@ -3375,8 +3380,15 @@
+ newuhs(boolean incr)
+ {
+     unsigned newhs;
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries them (wasm/livesnap.c) */
++#define save_hs ext_save_hs
++#define saved_hs ext_saved_hs
++    extern unsigned save_hs;
++    extern boolean saved_hs;
++#else
+     static unsigned save_hs;
+     static boolean saved_hs = FALSE;
++#endif
+     int h = u.uhunger;
+ 
+     newhs = (h > 1000)
 diff --git a/src/end.c b/src/end.c
 --- a/src/end.c
 +++ b/src/end.c
@@ -586,10 +679,11 @@ diff --git a/src/hack.c b/src/hack.c
 diff --git a/src/insight.c b/src/insight.c
 --- a/src/insight.c
 +++ b/src/insight.c
-@@ -2228,6 +2228,15 @@
+@@ -2227,6 +2227,15 @@
+         }
          enl_msg(You_, presentverb, pastverb, buf, "");
      }
- 
++
 +#ifdef __EMSCRIPTEN__
 +    /* Phase II: a port with undo reports it as the last conduct line,
 +       "You have used undo once." ("You used undo once." at the end). */
@@ -598,10 +692,48 @@ diff --git a/src/insight.c b/src/insight.c
 +        enl_msg(You_, "have used", "used", buf, "");
 +    }
 +#endif
-+
+ 
      show_achievements(final);
  
-     /* Pop up the window and wait for a key */
+@@ -2313,10 +2322,19 @@
+             you_have_X("read from a Discworld novel");
+             break;
+         case ACH_SOKO:
+-            you_have_X("entered Sokoban");
+-            break;
+         case ACH_SOKO_PRIZE: /* hard to reach guaranteed bag or amulet */
+-            you_have_X("completed Sokoban");
++#ifdef __EMSCRIPTEN__
++            if (ext_branch_active()) { /* the replacement's name (API.md) */
++                char what[BUFSZ];
++
++                Sprintf(what, "%s %s", absidx == ACH_SOKO ? "entered"
++                                       : "completed", ext_branch_title());
++                you_have_X(what);
++                break;
++            }
++#endif
++            you_have_X(absidx == ACH_SOKO ? "entered Sokoban"
++                                          : "completed Sokoban");
+             break;
+         case ACH_MINE_PRIZE: /* hidden guaranteed luckstone */
+             you_have_X("completed the Gnomish Mines");
+@@ -2467,6 +2485,15 @@
+         livelog_printf(achieve_msg[achidx].llflag, "%s %s",
+                        achieve_msg[achidx].msg, OBJ_NAME(objects[otyp]));
+     } else {
++#ifdef __EMSCRIPTEN__
++        /* a replacement branch is entered by its own name
++           (phase2/extensions/API.md, "Branch name in game text") */
++        if (absidx == ACH_SOKO && ext_branch_active()) {
++            livelog_printf(achieve_msg[absidx].llflag, "entered %s",
++                           ext_branch_title());
++            return;
++        }
++#endif
+         livelog_printf(achieve_msg[absidx].llflag, "%s",
+                        achieve_msg[absidx].msg);
+     }
 diff --git a/src/lock.c b/src/lock.c
 --- a/src/lock.c
 +++ b/src/lock.c
@@ -874,6 +1006,19 @@ diff --git a/src/mon.c b/src/mon.c
  
  #if 0  /* HARDFOUGHT-only at present */
  #ifdef LIVELOG
+@@ -3892,7 +3910,12 @@
+ void
+ elemental_clog(struct monst *mon)
+ {
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define msgmv ext_msgmv
++    extern long msgmv;
++#else
+     static long msgmv = 0L;
++#endif
+     int m_lev = 0;
+     struct monst *mtmp, *m1, *m2, *m3, *m4, *m5, *zm;
+ 
 diff --git a/src/monmove.c b/src/monmove.c
 --- a/src/monmove.c
 +++ b/src/monmove.c
@@ -925,6 +1070,22 @@ diff --git a/src/monst.c b/src/monst.c
      return;
  }
  
+diff --git a/src/mthrowu.c b/src/mthrowu.c
+--- a/src/mthrowu.c
++++ b/src/mthrowu.c
+@@ -880,7 +880,12 @@
+         y = magr->my;
+         if (!impaired && rn2(100)) {
+             /* FIXME: this should be moved to struct g (gd these days) */
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define do_not_annoy ext_do_not_annoy
++            extern long do_not_annoy;
++#else
+             static long do_not_annoy = 0;
++#endif
+ 
+             if (!do_not_annoy || (svm.moves - do_not_annoy) > 500L) {
+                 pline("%s to %s %s!", Tobjnam(otmp, "return"),
 diff --git a/src/nhlua.c b/src/nhlua.c
 --- a/src/nhlua.c
 +++ b/src/nhlua.c
@@ -1061,6 +1222,19 @@ diff --git a/src/pager.c b/src/pager.c
   didlook:
      if (looked) {
          struct permonst *pm = (struct permonst *) 0;
+@@ -2669,7 +2679,12 @@
+ int
+ dowhatdoes(void)
+ {
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define once ext_whatdoes_once
++    extern boolean once;
++#else
+     static boolean once = FALSE;
++#endif
+     char bufr[BUFSZ];
+     char q, *reslt;
+ 
 diff --git a/src/pickup.c b/src/pickup.c
 --- a/src/pickup.c
 +++ b/src/pickup.c
@@ -1192,6 +1366,33 @@ diff --git a/src/rnd.c b/src/rnd.c
  }
  
  staticfn int
+@@ -451,3 +473,26 @@
+ }
+ 
+ /*rnd.c*/
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++/* the core (0) and display (1) ISAAC64 streams */
++isaac64_ctx *
++ext_rng_context(int which)
++{
++    return &rnglist[which].rng_state;
++}
++
++/* a stream seeded as init_isaac64() seeds one, never advanced */
++void
++ext_fresh_rng(isaac64_ctx *ctx)
++{
++    const char *s = getenv("NETHACK_SEED");
++    unsigned long long seed = s ? strtoull(s, (char **) 0, 10) : 0ULL;
++    unsigned char bytes[8];
++    int i;
++
++    for (i = 0; i < 8; i++, seed >>= 8)
++        bytes[i] = (unsigned char) (seed & 0xff);
++    isaac64_init(ctx, bytes, 8);
++}
++#endif
 diff --git a/src/role.c b/src/role.c
 --- a/src/role.c
 +++ b/src/role.c
@@ -1209,6 +1410,22 @@ diff --git a/src/role.c b/src/role.c
              pick4u = lowc(pick4u);
              if (pick4u == '\033' || pick4u == 'q') /* handle [q] */
                  goto setup_done;
+diff --git a/src/shk.c b/src/shk.c
+--- a/src/shk.c
++++ b/src/shk.c
+@@ -927,7 +927,12 @@
+         return;
+     shkp = shop_keeper(*u.ushops);
+     if (shkp && inhishop(shkp)) {
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define pickmovetime ext_pickmovetime
++        extern long pickmovetime;
++#else
+         static NEARDATA long pickmovetime = 0L;
++#endif
+ 
+         /* if you bring a sack of N picks into a shop to sell,
+            don't repeat this N times when they're taken out */
 diff --git a/src/sounds.c b/src/sounds.c
 --- a/src/sounds.c
 +++ b/src/sounds.c
@@ -1270,6 +1487,23 @@ diff --git a/src/sp_lev.c b/src/sp_lev.c
  
      nhl_push_obj(L, otmp);
  
+diff --git a/src/track.c b/src/track.c
+--- a/src/track.c
++++ b/src/track.c
+@@ -105,3 +105,13 @@
+ }
+ 
+ /*track.c*/
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++void
++ext_hero_track(int *count, int *next, coord **slots)
++{
++    *count = utcnt;
++    *next = utpnt;
++    *slots = utrack;
++}
++#endif
 diff --git a/src/uhitm.c b/src/uhitm.c
 --- a/src/uhitm.c
 +++ b/src/uhitm.c
@@ -1284,7 +1518,20 @@ diff --git a/src/uhitm.c b/src/uhitm.c
      /* possibly set in attack_checks;
         examined in known_hitum, called via hitum or hmonas below */
      go.override_confirmation = FALSE;
-@@ -823,6 +827,11 @@
+@@ -657,7 +661,12 @@
+        are non-consecutive, hero will sometimes start a series of attacks
+        with a backswing--that doesn't impact actual play, just spoils the
+        simulation attempt a bit */
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries it (wasm/livesnap.c) */
++#define clockwise ext_clockwise
++    extern boolean clockwise;
++#else
+     static boolean clockwise = FALSE;
++#endif
+     int i;
+     coord save_bhitpos;
+     boolean save_notonhead;
+@@ -823,6 +832,11 @@
  {
      boolean result, anger_guards;
  
@@ -1336,6 +1583,41 @@ diff --git a/src/zap.c b/src/zap.c
              if (!forcemiss && zap_hit(find_mac(mon), spell_type)) {
                  if (mon_reflects(mon, (char *) 0)) {
                      if (cansee(mon->mx, mon->my)) {
+@@ -6267,7 +6276,34 @@
+ #define MAX_WISH_HISTORY 20
+ static char *wish_history[MAX_WISH_HISTORY] = { NULL };
+ static int wish_history_idx = 0;
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++/* the n-th wish in the history, oldest first, or null past the end */
++const char *
++ext_wish_history(int n)
++{
++    int i;
++
++    for (i = 0; i < MAX_WISH_HISTORY; i++) {
++        int idx = (wish_history_idx + i) % MAX_WISH_HISTORY;
+ 
++        if (wish_history[idx] && !n--)
++            return wish_history[idx];
++    }
++    return (const char *) 0;
++}
++
++/* a restored game's history, its wishes added oldest first */
++void
++ext_wish_history_put(const char *wish)
++{
++    if (wish_history[wish_history_idx])
++        free(wish_history[wish_history_idx]);
++    wish_history[wish_history_idx] = dupstr(wish);
++    wish_history_idx = (wish_history_idx + 1) % MAX_WISH_HISTORY;
++}
++#endif
++
+ /* add string to wish history list */
+ void
+ wish_history_add(char *buf)
 diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 --- a/sys/unix/unixmain.c
 +++ b/sys/unix/unixmain.c
@@ -1355,7 +1637,17 @@ diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 diff --git a/win/tty/getline.c b/win/tty/getline.c
 --- a/win/tty/getline.c
 +++ b/win/tty/getline.c
-@@ -297,8 +297,25 @@
+@@ -79,6 +79,9 @@
+     for (;;) {
+         (void) fflush(stdout);
+         Strcat(strcat(strcpy(gt.toplines, query), " "), obufp);
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++        { extern long ext_topl_move; ext_topl_move = -1; }
++#endif
+         term_curs_set(1);
+         c = pgetchar();
+         term_curs_set(0);
+@@ -297,8 +300,25 @@
      boolean (*no_hook)(char *base) = (boolean (*)(char *)) 0;
      char extcmd_char[2];
  
@@ -1382,7 +1674,7 @@ diff --git a/win/tty/getline.c b/win/tty/getline.c
  
      suppress_history = TRUE;
      /* maybe a runtime option?
-@@ -312,6 +329,10 @@
+@@ -312,6 +332,10 @@
      hooked_tty_getlin(extcmd_char, buf,
                        !gi.in_doagain ? ext_cmd_getlin_hook : no_hook);
      (void) mungspaces(buf);
@@ -1420,6 +1712,142 @@ diff --git a/win/tty/termcap.c b/win/tty/termcap.c
      }
  }
  
+diff --git a/win/tty/topl.c b/win/tty/topl.c
+--- a/win/tty/topl.c
++++ b/win/tty/topl.c
+@@ -165,6 +165,12 @@
+     }
+ }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++long ext_topl_move = -1;          /* the move gt.toplines was started */
++static long ext_msg_moves[512];   /* ... and of each history line */
++static const char *ext_yn_prompt; /* the yn prompt waiting for its key */
++#endif
++
+ /* used by update_topl(); also by tty_putstr() */
+ void
+ remember_topl(void)
+@@ -184,6 +190,10 @@
+         cw->datlen[idx] = (short) len;
+     }
+     Strcpy(cw->data[idx], gt.toplines);
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++    if (idx < 512)
++        ext_msg_moves[idx] = ext_topl_move;
++#endif
+     if (!program_state.in_checkpoint) {
+         *gt.toplines = '\0';
+         cw->maxcol = cw->maxrow = (idx + 1) % cw->rows;
+@@ -283,6 +293,9 @@
+     remember_topl();
+     (void) strncpy(gt.toplines, bp, TBUFSZ);
+     gt.toplines[TBUFSZ - 1] = 0;
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++    ext_topl_move = svm.moves;
++#endif
+ 
+     for (tl = gt.toplines; n0 >= CO; ) {
+         otl = tl;
+@@ -437,7 +450,13 @@
+         /* preserve_case = TRUE; -- moot since we're jumping to the end */
+         Sprintf(prompt, "%s ", query);
+         custompline(OVERRIDE_MSGTYPE | SUPPRESS_HISTORY, "%s", prompt);
++#ifdef __EMSCRIPTEN__ /* the prompt a key answers (ext_history_answer) */
++        ext_yn_prompt = prompt;
++        q = readchar();
++        ext_yn_prompt = 0;
++#else
+         q = readchar();
++#endif
+         goto clean_up;
+     }
+ 
+@@ -551,6 +570,9 @@
+         (void) key2txt(q, rtmp);
+     /* addtopl(rtmp); -- rewrite gt.toplines instead */
+     Sprintf(gt.toplines, "%s%s", prompt, rtmp);
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++    ext_topl_move = -1;
++#endif
+ #ifdef DUMPLOG_CORE
+     dumplogmsg(gt.toplines);
+ #endif
+@@ -718,6 +740,9 @@
+         /* move most recent message to history, make this become most recent */
+         remember_topl();
+         Strcpy(gt.toplines, msg);
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++        ext_topl_move = -1;
++#endif
+ #ifdef DUMPLOG_CORE
+         dumplogmsg(gt.toplines);
+ #endif
+@@ -742,3 +767,64 @@
+ #endif /* TTY_GRAPHICS */
+ 
+ /*topl.c*/
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++/* the committed message history, oldest first; *wrapped when the next
++   message overwrites the first (HistoryState.oldestAtNextWrite) */
++static const char *ext_texts[512];
++static long ext_moves_out[512];
++
++int
++ext_message_history(const char ***texts, long **moves, int *count,
++                    boolean *wrapped)
++{
++    struct WinDesc *cw = wins[WIN_MESSAGE];
++    int i, n = 0, start, rows = cw ? cw->rows : 0;
++
++    *wrapped = FALSE;
++    if (cw && rows > 0) {
++        start = cw->maxrow;
++        if (cw->data[start] && *cw->data[start])
++            *wrapped = TRUE;
++        else
++            start = 0;
++        for (i = 0; i < rows && n < 512; i++) {
++            int idx = (start + i) % rows;
++
++            if (!*wrapped && idx >= cw->maxrow && i)
++                break;
++            if (!cw->data[idx] || !*cw->data[idx])
++                continue;
++            ext_texts[n] = cw->data[idx];
++            ext_moves_out[n++] = idx < 512 ? ext_msg_moves[idx] : -1;
++        }
++    }
++    *texts = ext_texts;
++    *moves = ext_moves_out;
++    *count = n;
++    return n;
++}
++
++long
++ext_toplines_move(void)
++{
++    return ext_topl_move;
++}
++
++/* A key that answers the waiting yn prompt without ending it (the
++   extensions selector's `?`): the history keeps the prompt with that
++   answer, as for any answered prompt, and the prompt stays up. */
++void
++ext_history_answer(char c)
++{
++    char save[TBUFSZ];
++
++    if (!ext_yn_prompt || strlen(ext_yn_prompt) + 2 > sizeof save)
++        return;
++    Strcpy(save, gt.toplines);
++    Sprintf(gt.toplines, "%s%c", ext_yn_prompt, c);
++    ext_topl_move = -1;
++    remember_topl();
++    Strcpy(gt.toplines, save);
++}
++#endif
 diff --git a/win/tty/wintty.c b/win/tty/wintty.c
 --- a/win/tty/wintty.c
 +++ b/win/tty/wintty.c

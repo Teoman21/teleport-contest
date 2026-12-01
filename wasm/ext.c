@@ -179,6 +179,7 @@ ext_selector(void)
     if (!n)
         return 0;
     ext_selector_armed = 0;
+    ext_history_answer('?'); /* at "Shall I pick", a yn prompt */
     memcpy(saved, nomux_buf, sizeof saved);
     term_clear_screen();
     win = create_nhwindow(NHW_MENU);
@@ -511,6 +512,27 @@ ext_glyph_obj(int otyp)
     return t ? t->like : otyp;
 }
 
+/* the native type a module monster type is like */
+int
+ext_like_mndx(int mndx)
+{
+    struct ext_mtype *t = ext_mtype(mndx);
+
+    return t ? t->like : mndx;
+}
+
+/* The i-th added type of a kind (0 objects, 1 monsters, 2 artifacts), in
+   registration order: its otyp, mndx or artifact number, else -1. */
+int
+ext_added_type(int kind, int i)
+{
+    if (i < 0)
+        return -1;
+    return kind == 0 ? (i < ext_nobjs ? NUM_OBJECTS + i : -1)
+           : kind == 1 ? (i < ext_nmons ? NUMMONS + i : -1)
+           : (i < ext_narts ? ext_atypes[i].artinum : -1);
+}
+
 static const char *
 artifact_id(int artinum)
 {
@@ -629,6 +651,9 @@ ext_name_branch(void)
         return;
     (void) strncpy(svd.dungeons[sokoban_dnum].dname, ext_br.name,
                    sizeof svd.dungeons[sokoban_dnum].dname - 1);
+    /* its top level ends the branch, as soko1 ends Sokoban */
+    sokoend_level.dnum = sokoban_dnum;
+    sokoend_level.dlevel = 1;
 }
 
 /* The branch's name before a noun: "The Foo walls", "2nd Foo level". */
@@ -638,6 +663,19 @@ ext_branch_noun(void)
     const char *s = ext_br.active ? ext_br.name : "Sokoban";
 
     return !strncmp(s, "The ", 4) ? s + 4 : s;
+}
+
+/* The branch's name in a sentence ("entered Quendor"): its displayName,
+   with a leading "The " lowered as NetHack lowers dungeon names. */
+const char *
+ext_branch_title(void)
+{
+    static char b[BUFSZ];
+
+    Strcpy(b, ext_br.active ? ext_br.name : "Sokoban");
+    if (!strncmp(b, "The ", 4))
+        b[0] = 't';
+    return b;
 }
 
 /* A level's label in the wizard menus: its displayName. */
@@ -1645,7 +1683,6 @@ commit_permutation(int n, const int *r, const int *order)
     struct {
         coordxy x, y;
         struct rm loc;
-        schar seen;
         struct obj *pile;
         struct monst *mon;
     } *sq;
@@ -1659,7 +1696,7 @@ commit_permutation(int n, const int *r, const int *order)
     struct ext_desc *d;
 
     perm_n = n, perm_r = r, perm_order = order;
-    sq = alloc(cells * sizeof *sq);
+    sq = (void *) alloc(cells * sizeof *sq);
     /* take every moving square up ... */
     for (x = 1; x < COLNO; x++)
         for (y = 0; y < ROWNO; y++) {
@@ -1667,7 +1704,6 @@ commit_permutation(int n, const int *r, const int *order)
                 continue;
             sq[nsq].x = x, sq[nsq].y = y;
             sq[nsq].loc = levl[x][y];
-            sq[nsq].seen = svl.lastseentyp[x][y];
             sq[nsq].pile = 0;
             for (o = svl.level.objects[x][y]; o; o = next) {
                 next = o->nexthere;
@@ -1683,7 +1719,6 @@ commit_permutation(int n, const int *r, const int *order)
     for (k = 0; k < nsq; k++) {
         (void) moved_to(sq[k].x, sq[k].y, &nx, &ny);
         levl[nx][ny] = sq[k].loc;
-        svl.lastseentyp[nx][ny] = sq[k].seen;
         for (o = sq[k].pile; o; o = next) {
             next = o->nexthere;
             place_object(o, nx, ny);
@@ -3012,4 +3047,77 @@ ext_monster_after(struct monst *m)
     action_after = FALSE;
     if (!DEADMONSTER(m) && !mon_offmap(m))
         (void) ext_hook_monster_action(m, "after");
+}
+
+/* ---- 21. Livesnap (wasm/livesnap.c) ------------------------------------- */
+
+/* "mod:<id>" for a module type, or null for a native one */
+const char *
+ext_object_key(int otyp)
+{
+    static char b[80];
+    struct ext_otype *t = ext_otype(otyp);
+
+    if (!t)
+        return 0;
+    Sprintf(b, "mod:%s", t->id);
+    return b;
+}
+
+const char *
+ext_monster_key(int mndx)
+{
+    static char b[80];
+    struct ext_mtype *t = ext_mtype(mndx);
+
+    if (!t)
+        return 0;
+    Sprintf(b, "mod:%s", t->id);
+    return b;
+}
+
+const char *
+ext_artifact_key(int artinum)
+{
+    static char b[80];
+    const char *id = artifact_id(artinum);
+
+    if (!id)
+        return 0;
+    Sprintf(b, "mod:%s", id);
+    return b;
+}
+
+/* the native type a module object type is like */
+int
+ext_like_otyp(int otyp)
+{
+    struct ext_otype *t = ext_otype(otyp);
+
+    return t ? t->like : otyp;
+}
+
+/* the current level's map descriptions, one by one (row-major order) */
+int
+ext_description_at(int i, int *x, int *y, const char **text, int *sym,
+                   int *color)
+{
+    struct ext_desc *d, *pick = 0;
+    int n = 0;
+    coordxy cx, cy;
+
+    for (cy = 0; cy < ROWNO; cy++)
+        for (cx = 0; cx < COLNO; cx++)
+            if ((d = desc_at(cx, cy)) != 0 && n++ == i) {
+                pick = d;
+                goto found;
+            }
+ found:
+    if (!pick)
+        return 0;
+    *x = pick->x, *y = pick->y;
+    *text = pick->text;
+    *sym = pick->sym;
+    *color = pick->color;
+    return 1;
 }

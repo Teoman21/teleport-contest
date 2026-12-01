@@ -699,7 +699,15 @@ export class ExtensionHost {
                 },
             },
             des: {
-                door: des('door'), engraving: des('engraving'), exclusion: des('exclusion'),
+                door: des('door'), engraving: des('engraving'),
+                // One zone per row of the region, as the reference host keeps
+                // them (Livesnap writes the chain): the bottom row first, so
+                // the chain, which grows at its head, reads top to bottom.
+                exclusion: async (spec) => {
+                    const [x1, y1, x2, y2] = Array.isArray(spec?.region) ? spec.region : [];
+                    if (!Number.isInteger(y1) || !Number.isInteger(y2)) return des('exclusion')(spec);
+                    for (let y = y2; y >= y1; y--) await des('exclusion')({ ...spec, region: [x1, y, x2, y] });
+                },
                 feature: des('feature'), ladder: des('ladder'), level_flags: des('level_flags'),
                 level_init: des('level_init'), levregion: des('levregion'), map: des('map'),
                 monster: des('monster', 2), non_diggable: des('non_diggable'),
