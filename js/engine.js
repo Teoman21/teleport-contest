@@ -176,9 +176,12 @@ export class NethackEngine {
     // config: the Phase II launch config { seed, datetime, tzOffset,
     // nethackrc, unix_username?, configfile_path? }; storage: the
     // localStorage-shaped handle shared by the games of one session.
-    constructor(config = {}, { storage = null } = {}) {
+    // `livesnap`: a Livesnap session record to resume instead of starting
+    // a new game (js/livesnap.js has checked it against `config`).
+    constructor(config = {}, { storage = null, livesnap = null } = {}) {
         this.config = config;
         this.storage = storage;
+        this.livesnap = livesnap;
         const { rc, mods } = takeModsOption(config.nethackrc);
         this.nethackrc = rc;
         // the configured extension modules (phase2/extensions/API.md)
@@ -320,6 +323,8 @@ export class NethackEngine {
         FS.mkdirTree(`${HACKDIR}/save`);
         FS.writeFile(`${this.homeDir()}/.nethackrc`, this.nethackrc);
         restoreFiles(FS, this.storage);
+        // wasm/livesnap-import.c reads the record in place of a save file
+        if (this.livesnap) FS.writeFile(`${HACKDIR}/livesnap-import.json`, JSON.stringify(this.livesnap));
         try {
             this.M.callMain(['-d', HACKDIR, '-u', playerName(this.nethackrc)]);
         } catch (e) {

@@ -6,16 +6,17 @@
  * per generated level (map, rooms, monsters, objects, traps ...), and the
  * presentation part (what the message window and map show).
  *
- * ls_export() writes the "game" bundle of a record as JSON text, reading
- * NetHack's own structures; FIELDS.md names each wire field and the C
- * member it comes from, and the comments below cite its sections.  Keys
+ * ext_livesnap_export() writes the "game" bundle of a record as JSON text,
+ * reading NetHack's own structures; FIELDS.md names each wire field and the
+ * C member it comes from, and the comments below cite its sections.  Keys
  * of the ruleset (object, monster, property, skill names ...) come from
- * livesnap-tables.h, generated from the kit's registry.  Other levels
- * than the current one live in their level files: the exporter loads each
- * one in turn (getlev), as goto_level() does, and puts the current level
- * back afterwards.
+ * livesnap-tables.{h,c}, generated from the kit's registry.  The current
+ * level is read live; every other level is written when the hero leaves it
+ * (goto_level() calls ext_livesnap_leave_level() before savelev()), as its
+ * level file keeps it unchanged until he comes back.
  *
- * js/livesnap.js wraps the bundle into the session record.
+ * js/livesnap.js wraps the bundle into the session record;
+ * livesnap-import.c is the way back.
  */
 
 #include "hack.h"
@@ -69,6 +70,9 @@ static boolean ext_plane_bubble_up(void);
 static boolean ext_quest_text_loaded(void);
 static const char *ext_message_window_text(void);
 static struct ext_statics *ext_statics(void);
+extern long ext_align_oldmoves;
+extern s_level *ext_align_lev;
+extern NhRegion *ext_region(int);                       /* region.c */
 extern int ext_like_otyp(int);                 /* ext.c */
 extern void ext_put_level_extensions(void);    /* ext.c: map descriptions */
 extern int ext_like_mndx(int), ext_added_type(int, int); /* ext.c */
@@ -2274,6 +2278,67 @@ put_level_objects(void)
     obj_end();
 }
 
+/* 9.7: the level's gas clouds, in table order */
+static void
+put_regions(void)
+{
+    NhRegion *r;
+    char b[32];
+    int i, k;
+
+    key("regions");
+    obj_begin();
+    for (i = 0; (r = ext_region(i)) != 0; i++) {
+        Sprintf(b, "region:%d", i + 1);
+        key(b);
+        obj_begin();
+        KS("id", b);
+        KS("kind", "gas cloud");
+        key("rectangles");
+        arr_begin();
+        for (k = 0; k < r->nrects; k++) {
+            obj_begin();
+            KI("lowX", r->rects[k].lx), KI("highX", r->rects[k].hx);
+            KI("lowY", r->rects[k].ly), KI("highY", r->rects[k].hy);
+            obj_end();
+        }
+        arr_end();
+        key("attachment");
+        obj_begin();
+        if (r->attach_2_u) {
+            KS("kind", "hero");
+        } else if (r->attach_2_m) {
+            KS("kind", "monster");
+            key("monster"), v_ref_in(level_part, "monsters", "monster",
+                                     r->attach_2_m);
+        } else {
+            KS("kind", "none");
+        }
+        obj_end();
+        KS("enterMessage", r->enter_msg);
+        KS("leaveMessage", r->leave_msg);
+        key("expirationMove");
+        if (r->ttl == -1L)
+            v_null();
+        else
+            v_i64((long long) svm.moves + r->ttl);
+        KB("heroInside", hero_inside(r));
+        KB("blamedOnHero", heros_fault(r));
+        key("monstersInside");
+        arr_begin();
+        for (k = 0; k < r->n_monst; k++)
+            v_id("monster", r->monsters[k]);
+        arr_end();
+        KI("monsterRosterCapacity", r->max_monst);
+        KB("visible", r->visible);
+        KS("displaySymbol", r->arg.a_int ? "poison cloud" : "cloud");
+        KI("damage", r->arg.a_int);
+        key("extensions"), obj_begin(), obj_end();
+        obj_end();
+    }
+    obj_end();
+}
+
 static void
 put_level_document(void)
 {
@@ -2407,7 +2472,7 @@ put_level_document(void)
         obj_end();
     }
     obj_end();
-    key("regions"), obj_begin(), obj_end();
+    put_regions();
     key("lightSources");
     obj_begin();
     for (ls = gl.light_base; ls; ls = ls->next)
@@ -2492,7 +2557,11 @@ put_level_document(void)
         v_str(b);
     }
     arr_end();
-    key("regions"), arr_begin(), arr_end();
+    key("regions");
+    arr_begin();
+    for (i = 0; ext_region(i); i++)
+        v_id("region", i + 1);
+    arr_end();
     key("lightSources");
     arr_begin();
     for (ls = gl.light_base; ls; ls = ls->next)
@@ -3270,8 +3339,16 @@ put_command_context(void)
         v_null();
     K64("lastShopkeeperPickComplaintMove", st->pick_complaint_move);
     KB("deferredDecorPending", st->deferred_decor);
-    K64("monsterAlignmentCacheMove", 0);
-    KN("monsterAlignmentCacheSpecialLevel");
+    /* align_shift()'s cache, read only in the move it was made (FIELDS.md
+       12.1: a cache from an earlier move is written as move 0, no level) */
+    if (ext_align_oldmoves == svm.moves) {
+        K64("monsterAlignmentCacheMove", ext_align_oldmoves);
+        key("monsterAlignmentCacheSpecialLevel");
+        v_level(ext_align_lev ? &ext_align_lev->dlevel : (d_level *) 0);
+    } else {
+        K64("monsterAlignmentCacheMove", 0);
+        KN("monsterAlignmentCacheSpecialLevel");
+    }
     KS("lastReportedBurden", tbl(LSK_BURDEN, LSK_BURDEN_N, go.oldcap));
     KI("inventoryLetterCursor", gl.lastinvnr);
     key("rememberedTravelTarget");
@@ -3918,6 +3995,8 @@ ext_livesnap_export(void)
    scope, here, and each site names its own (eat.c: `#define ate_brains
    ext_ate_brains`, and so on). */
 long ext_ate_brains, ext_pickmovetime, ext_msgmv, ext_do_not_annoy;
+long ext_align_oldmoves;       /* makemon.c align_shift() */
+s_level *ext_align_lev;
 unsigned ext_save_hs;
 boolean ext_saved_hs, ext_clockwise, ext_whatdoes_once;
 int ext_mvl_change;
@@ -4000,11 +4079,26 @@ ext_quest_text_loaded(void)
     return TRUE;
 }
 
-/* the message window's rows 0..cury, trailing blanks dropped */
+/* the text visible in the message window: its rows 0..cury from the
+   screen, trailing blanks dropped, joined by newlines (FIELDS.md
+   "Presentation and the top line") */
 static const char *
 ext_message_window_text(void)
 {
-    return gt.toplines;
+    static char b[24 * (COLNO + 1) + 1];
+    struct WinDesc *cw = wins[WIN_MESSAGE];
+    int r, c, len, n = 0, last = cw ? cw->cury : 0;
+
+    for (r = 0; r <= last && r < 24; r++) {
+        for (len = 80; len > 0 && nomux_buf[r][len - 1].ch == ' '; len--)
+            continue;
+        if (r)
+            b[n++] = '\n';
+        for (c = 0; c < len; c++)
+            b[n++] = nomux_buf[r][c].ch;
+    }
+    b[n] = 0;
+    return b;
 }
 
 /* ---- Phase II extensions in a record (FIELDS.md 4.1.1) ------------------- */

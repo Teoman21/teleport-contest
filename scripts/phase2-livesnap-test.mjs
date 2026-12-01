@@ -7,6 +7,11 @@
 // are loaded from a copy with its main() removed.  Prints every differing
 // path, not only the first.
 //
+// Each case is also reloaded as the judge reloads a game's own save
+// (FIELDS.md section 0): export, close, import that record, export again;
+// the two exports must agree (presentation included) and the resumed
+// screen must be the one the exporting game showed.
+//
 //   node scripts/phase2-livesnap-test.mjs [base|quendor] [maxDiffs]
 
 import fs from 'node:fs';
@@ -65,7 +70,7 @@ async function main() {
     const schema = JSON.parse(fs.readFileSync(path.join(KIT, 'state/livesnap.schema.json'), 'utf8'));
     const registry = JSON.parse(fs.readFileSync(path.join(KIT, 'state/nethack-5.0.0.json'), 'utf8'));
     const example = JSON.parse(fs.readFileSync(path.join(KIT, 'example/session.json'), 'utf8'));
-    const { createSession } = await import(pathToFileURL(path.join(ROOT, 'phase2-adapter.mjs')).href);
+    const { createSession, importLivesnap } = await import(pathToFileURL(path.join(ROOT, 'phase2-adapter.mjs')).href);
     let failed = 0;
     for (const name of which) {
         const { segment, record } = CASES[name];
@@ -74,9 +79,13 @@ async function main() {
             ? { ...seg.config, jsModules: await Promise.all(seg.config.jsModules.map(kit.loadModule)) }
             : seg.config;
         const { session } = await createSession(config, {});
-        for (const key of seg.keys) await session.step(key);
+        let screen = null;
+        for (const key of seg.keys) screen = (await session.step(key)).screen;
         const exported = await session.exportLivesnap();
         await session.close();
+        const reloaded = await importLivesnap(structuredClone(exported), config, {});
+        const again = await reloaded.session.exportLivesnap();
+        await reloaded.session.close();
         fs.writeFileSync(path.join(os.tmpdir(), `livesnap-${name}.json`), JSON.stringify(exported, null, 1));
         const expected = JSON.parse(fs.readFileSync(path.join(KIT, 'example', record), 'utf8'));
         let problems = [];
@@ -87,6 +96,12 @@ async function main() {
         }
         problems = problems.concat(differences(kit.canonicalPortable(exported, schema),
             kit.canonicalPortable(expected, schema)));
+        problems = problems.concat(differences(kit.canonicalPortable(again, schema),
+            kit.canonicalPortable(exported, schema), '$reload'));
+        problems = problems.concat(differences(again.game.parts.presentation,
+            exported.game.parts.presentation, '$reload.presentation'));
+        if (JSON.stringify(reloaded.observation.screen) !== JSON.stringify(screen))
+            problems.push('$reload: the resumed screen differs from the exporting game\'s');
         if (problems.length) failed++;
         console.log(`${problems.length ? 'FAIL' : 'PASS'} ${name}: ${problems.length} difference(s)`);
         for (const p of problems.slice(0, maxDiffs)) console.log(`   ${p}`);

@@ -133,7 +133,7 @@ diff --git a/include/unixconf.h b/include/unixconf.h
 diff --git a/src/allmain.c b/src/allmain.c
 --- a/src/allmain.c
 +++ b/src/allmain.c
-@@ -167,7 +167,12 @@
+@@ -167,11 +167,24 @@
  static int mvl_abort_lev;
  #endif
  static int mvl_wtcap = 0;
@@ -146,7 +146,29 @@ diff --git a/src/allmain.c b/src/allmain.c
  
  void
  moveloop_core(void)
-@@ -562,6 +567,9 @@
+ {
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap-import.c) */
++    if (ext_resume_command) { /* a resumed record: read its next command */
++        ext_resume_command = FALSE;
++        svc.context.move = 1;
++        u.umoved = FALSE;
++        goto resume_command;
++    }
++#endif
+     boolean monscanmove = FALSE;
+ 
+ #ifdef SAFERHANGUP
+@@ -533,6 +546,9 @@
+     } else if (gm.multi == 0) {
+ #ifdef MAIL
+         ckmailstatus();
++#endif
++#ifdef __EMSCRIPTEN__
++ resume_command:
+ #endif
+         rhack(0);
+     }
+@@ -562,6 +578,9 @@
          nhl_pcall_handle(gl.luacore, 1, 0, "moveloop_core", NHLpa_panic);
          lua_settop(gl.luacore, 0);
      }
@@ -156,7 +178,33 @@ diff --git a/src/allmain.c b/src/allmain.c
  }
  
  staticfn void
-@@ -801,6 +809,11 @@
+@@ -605,6 +624,25 @@
+     }
+ }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap-import.c) */
++boolean ext_resume_command = FALSE;
++
++/* A game resumed from a Livesnap record goes on from its command boundary,
++   parse() reading the next command after the once-per-input updates.  The
++   record already holds what moveloop_preamble() would do on arrival (the
++   moon's luck, messages); only the real-world flags are worked out again. */
++void
++ext_moveloop_resumed(void)
++{
++    flags.moonphase = phase_of_the_moon();
++    flags.friday13 = friday_13th();
++    program_state.in_moveloop = 1;
++    ext_resume_command = TRUE;
++    for (;;)
++        moveloop_core();
++}
++#endif
++
+ staticfn void
+ regen_pw(int wtcap)
+ {
+@@ -801,6 +839,11 @@
          svm.mvitals[i].mvflags = mons[i].geno & G_NOCORPSE;
  
      init_objects(); /* must be before u_init() */
@@ -213,7 +261,7 @@ diff --git a/src/artifact.c b/src/artifact.c
  /* note: artiexist[] and artidisco[] don't need to be in struct ga; they
   * get explicitly initialized at game start so don't need to be part of
   * bulk re-init if game restart ever gets implemented.  They are saved
-@@ -83,6 +88,68 @@
+@@ -83,6 +88,86 @@
  staticfn void hack_artifacts(void);
  
  /* handle some special cases; must be called after u_init() */
@@ -269,6 +317,24 @@ diff --git a/src/artifact.c b/src/artifact.c
 +    return (i >= 0 && i < NROFARTIFACTS + EXT_MAX_ARTS) ? artidisco[i] : 0;
 +}
 +
++/* ... and their restoring (livesnap-import.c) */
++void
++ext_set_artifact_bits(int m, const boolean *b)
++{
++    struct arti_info *ai = &artiexist[m];
++
++    ai->exists = b[0], ai->found = b[1], ai->gift = b[2], ai->wish = b[3];
++    ai->named = b[4], ai->viadip = b[5], ai->lvldef = b[6], ai->bones = b[7];
++    ai->rndm = b[8];
++}
++
++void
++ext_set_artifact_discovered(int i, int m)
++{
++    if (i >= 0 && i < NROFARTIFACTS + EXT_MAX_ARTS)
++        artidisco[i] = (xint16) m;
++}
++
 +boolean
 +ext_artifact_kept(int m)
 +{
@@ -282,19 +348,18 @@ diff --git a/src/artifact.c b/src/artifact.c
  staticfn void
  hack_artifacts(void)
  {
-@@ -1739,7 +1806,11 @@
-      * invoke power, and a (theoretical) artifact one that doesn't have an
+@@ -1740,6 +1825,10 @@
       * invoke power */
      if (obj->otyp == CRYSTAL_BALL)
-+        return GETOBJ_SUGGEST;
+         return GETOBJ_SUGGEST;
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +    if (ext_invokable(obj))
-         return GETOBJ_SUGGEST;
++        return GETOBJ_SUGGEST;
 +#endif
  
      return GETOBJ_EXCLUDE;
  }
-@@ -2136,7 +2207,20 @@
+@@ -2136,7 +2225,20 @@
      if (!obj) {
          impossible("arti_invoke without obj");
          return ECMD_OK;
@@ -902,6 +967,36 @@ diff --git a/src/lock.c b/src/lock.c
          }
      }
  
+diff --git a/src/makemon.c b/src/makemon.c
+--- a/src/makemon.c
++++ b/src/makemon.c
+@@ -1613,8 +1613,15 @@
+ staticfn int
+ align_shift(struct permonst *ptr)
+ {
++#ifdef __EMSCRIPTEN__ /* a Livesnap save carries the cache (wasm/livesnap.c) */
++#define oldmoves ext_align_oldmoves
++#define lev ext_align_lev
++    extern long oldmoves;
++    extern s_level *lev;
++#else
+     static NEARDATA long oldmoves = 0L; /* != 1, starting value of moves */
+     static NEARDATA s_level *lev;
++#endif
+     int alshift;
+ 
+     if (oldmoves != svm.moves) {
+@@ -1638,6 +1645,10 @@
+     }
+     return alshift;
+ }
++#ifdef __EMSCRIPTEN__
++#undef oldmoves
++#undef lev
++#endif
+ 
+ /* return larger value if monster prefers the level temperature */
+ staticfn int
 diff --git a/src/mdlib.c b/src/mdlib.c
 --- a/src/mdlib.c
 +++ b/src/mdlib.c
@@ -1327,6 +1422,42 @@ diff --git a/src/read.c b/src/read.c
      if (scroll->oclass == SPBOOK_CLASS) {
          return study_book(scroll) ? ECMD_TIME : ECMD_OK;
      }
+diff --git a/src/region.c b/src/region.c
+--- a/src/region.c
++++ b/src/region.c
+@@ -1335,7 +1335,32 @@
+     return cloud;
+ }
+ 
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c, livesnap-import.c) */
++/* the level's i-th region, in table order */
++NhRegion *
++ext_region(int i)
++{
++    return (i >= 0 && i < svn.n_regions) ? gr.regions[i] : (NhRegion *) 0;
++}
+ 
++/* A resumed level's gas cloud: made as make_gas_cloud() makes one, without
++   its message; the caller sets the rest from the record. */
++NhRegion *
++ext_add_gas_cloud(NhRect *rects, int nrects, int damage)
++{
++    NhRegion *cloud = create_region(rects, nrects);
++
++    cloud->inside_f = INSIDE_GAS_CLOUD;
++    cloud->expire_f = EXPIRE_GAS_CLOUD;
++    cloud->arg.a_int = damage;
++    cloud->visible = TRUE;
++    cloud->glyph = cmap_to_glyph(damage ? S_poisoncloud : S_cloud);
++    add_region(cloud);
++    return cloud;
++}
++#endif
++
+ /* for checking troubles during prayer; is hero at risk? */
+ boolean
+ region_danger(void)
 diff --git a/src/rnd.c b/src/rnd.c
 --- a/src/rnd.c
 +++ b/src/rnd.c
@@ -1490,7 +1621,7 @@ diff --git a/src/sp_lev.c b/src/sp_lev.c
 diff --git a/src/track.c b/src/track.c
 --- a/src/track.c
 +++ b/src/track.c
-@@ -105,3 +105,13 @@
+@@ -105,3 +105,21 @@
  }
  
  /*track.c*/
@@ -1502,6 +1633,14 @@ diff --git a/src/track.c b/src/track.c
 +    *count = utcnt;
 +    *next = utpnt;
 +    *slots = utrack;
++}
++
++/* ... and its restoring (livesnap-import.c) */
++void
++ext_set_hero_track(int count, int next)
++{
++    utcnt = count;
++    utpnt = next;
 +}
 +#endif
 diff --git a/src/uhitm.c b/src/uhitm.c
@@ -1621,7 +1760,34 @@ diff --git a/src/zap.c b/src/zap.c
 diff --git a/sys/unix/unixmain.c b/sys/unix/unixmain.c
 --- a/sys/unix/unixmain.c
 +++ b/sys/unix/unixmain.c
-@@ -804,7 +804,12 @@
+@@ -194,6 +194,10 @@
+     set_playmode(); /* sets plname to "wizard" for wizard mode */
+     /* hide any hyphens from plnamesuffix() */
+     gp.plnamelen = exact_username ? (int) strlen(svp.plname) : 0;
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap: a record to resume names the
++                         hero (wasm/livesnap-import.c) */
++    (void) ext_livesnap_import_begin();
++#endif
+     /* strip role,race,&c suffix; calls askname() if plname[] is empty
+        or holds a generic user name like "player" or "games" */
+     plnamesuffix();
+@@ -216,6 +220,15 @@
+     vision_init();
+ 
+     init_sound_disp_gamewindows();
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap: a game resumed from a record
++                         (wasm/livesnap-import.c) in place of a save file */
++    if (ext_livesnap_pending()) {
++        getlock();
++        ext_livesnap_import();
++        ext_moveloop_resumed();
++    }
++#endif
+ 
+     /*
+      * First, try to find and restore a save file for specified character.
+@@ -804,7 +817,12 @@
      {
          const char *env_seed = getenv("NETHACK_SEED");
          if (env_seed) {
@@ -1755,10 +1921,10 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
          custompline(OVERRIDE_MSGTYPE | SUPPRESS_HISTORY, "%s", prompt);
 +#ifdef __EMSCRIPTEN__ /* the prompt a key answers (ext_history_answer) */
 +        ext_yn_prompt = prompt;
-+        q = readchar();
+         q = readchar();
 +        ext_yn_prompt = 0;
 +#else
-         q = readchar();
++        q = readchar();
 +#endif
          goto clean_up;
      }
@@ -1783,7 +1949,7 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
  #ifdef DUMPLOG_CORE
          dumplogmsg(gt.toplines);
  #endif
-@@ -742,3 +767,64 @@
+@@ -742,3 +767,137 @@
  #endif /* TTY_GRAPHICS */
  
  /*topl.c*/
@@ -1829,6 +1995,79 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
 +ext_toplines_move(void)
 +{
 +    return ext_topl_move;
++}
++
++/* A resumed game's message history (livesnap-import.c): the committed
++   messages in order, whether the next write replaces the first of them
++   (FIELDS.md 12.2 oldestAtNextWrite), and ^P's recall offset. */
++void
++ext_restore_message_history(const char *const *texts, const long *moves,
++                            int n, boolean wrapped, int recall)
++{
++    struct WinDesc *cw = wins[WIN_MESSAGE];
++    int rows = cw ? cw->rows : 0, i, idx;
++
++    if (rows <= 0)
++        return;
++    for (i = 0; i < rows; i++)
++        if (cw->data[i])
++            free(cw->data[i]), cw->data[i] = 0, cw->datlen[i] = 0;
++    if (n > rows)
++        n = rows;
++    for (i = 0; i < n; i++) {
++        idx = !wrapped ? i : !i ? 0 : rows - n + i;
++        cw->data[idx] = dupstr(texts[i]);
++        cw->datlen[idx] = (short) (strlen(texts[i]) + 1);
++        if (idx < 512)
++            ext_msg_moves[idx] = moves[i];
++    }
++    cw->maxrow = wrapped ? 0 : n % rows;
++    cw->maxcol = (cw->maxrow - recall + rows) % rows;
++}
++
++/* A resumed game's message window (FIELDS.md "Presentation and the top
++   line"): `str`, rows joined by newlines, painted from row 0 as addtopl()
++   paints, cury left on its last row, toplin as the record says; or an empty
++   window.  The pending text (gt.toplines) and the history are untouched. */
++void
++ext_show_message(const char *str, boolean need_more)
++{
++    struct WinDesc *cw = wins[WIN_MESSAGE];
++    char line[COLNO + 1];
++    int row = 0, n;
++
++    cw->curx = cw->cury = 0;
++    if (!str || !*str) {
++        home();
++        cl_end();
++        ttyDisplay->toplin = TOPLINE_EMPTY;
++        return;
++    }
++    for (;;) {
++        const char *nl = strchr(str, '\n');
++
++        n = nl ? (int) (nl - str) : (int) strlen(str);
++        if (n > COLNO)
++            n = COLNO;
++        (void) strncpy(line, str, n);
++        line[n] = '\0';
++        tty_curs(BASE_WINDOW, 1, row);
++        putsyms(line);
++        cl_end();
++        cw->cury = row, cw->curx = n;
++        if (!nl)
++            break;
++        str = nl + 1;
++        row++;
++    }
++    ttyDisplay->toplin = need_more ? TOPLINE_NEED_MORE : TOPLINE_NON_EMPTY;
++}
++
++/* the move the pending top line began (a resumed game's) */
++void
++ext_set_toplines_move(long move)
++{
++    ext_topl_move = move;
 +}
 +
 +/* A key that answers the waiting yn prompt without ending it (the

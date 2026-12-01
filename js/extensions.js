@@ -202,6 +202,15 @@ export class ExtensionHost {
         this.pendingText = '';      // door_message's replacement line
         this.ended = false;         // the game has exited
         this.onExit = null;         // the engine's exit handler
+        this.savedState = null;     // a resumed game's moduleState, by id
+    }
+
+    // A resumed Livesnap record decides which modules are on (the ones it
+    // lists, by id) and what each has stored.
+    resume(modules, moduleState) {
+        const ids = new Set(modules.map((m) => m.id));
+        this.enabled = this.modules.map((m) => ids.has(m.id));
+        this.savedState = moduleState ?? {};
     }
 
     applyMods(value) {
@@ -293,7 +302,7 @@ export class ExtensionHost {
         for (const entry of this.loaded) this.declareBranch(entry);
         for (const entry of this.loaded) {
             const { mod, index, exports } = entry;
-            this.writeState(index, { __host_enabled: true });
+            this.writeState(index, this.savedState?.[mod.id] ?? { __host_enabled: true });
             entry.api = this.makeApi(entry);
             exports.install(entry.api);
         }
@@ -374,6 +383,12 @@ export class ExtensionHost {
     // Small questions the game asks of module state.
     query(what, x, y) {
         if (what === 'text') return this.pendingText;
+        if (what === 'reflections') { // a resumed level's overlays
+            const level = this.currentLevel();
+            const key = level?.def.reflectionState;
+            const list = key ? this.readState(level.index)[key] : null;
+            return JSON.stringify(Array.isArray(list) ? list : []);
+        }
         if (what === 'float') {
             const level = this.currentLevel();
             const key = level?.def.floatState;

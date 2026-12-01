@@ -6,13 +6,14 @@
 //   for (const key of keys) observation = await session.step(key);
 //   const record = await session.exportLivesnap();   // at a command boundary
 //   await session.close();
+//   ({ session, observation } = await importLivesnap(record, config, { storage }));
 //
 // Each game is the compiled reference NetHack, run by js/engine.js, with
 // undo and redo (js/undo.js) between the player and the game.
 
 import { NethackEngine } from './js/engine.js';
 import { UndoSession } from './js/undo.js';
-import { exportSession } from './js/livesnap.js';
+import { exportSession, recordForImport, resumeConfig, resumeModules } from './js/livesnap.js';
 
 function openSession(engine, undo) {
     return {
@@ -29,6 +30,14 @@ export async function createSession(config, context = {}) {
     return { session: openSession(engine, undo), observation };
 }
 
-export async function importLivesnap(_record, _config, _context = {}) {
-    throw new Error('Livesnap import is not implemented yet');
+// A game resumed from a Livesnap record: no PRNG calls, no animation, and a
+// fresh undo history at the restored boundary.
+export async function importLivesnap(record, config, context = {}) {
+    const engine = new NethackEngine(resumeConfig(record, config),
+        { storage: context.storage ?? null, livesnap: await recordForImport(record) });
+    const { modules, moduleState } = resumeModules(record);
+    engine.extensions.resume(modules, moduleState);
+    const undo = new UndoSession(engine, { historyLimit: config?.historyLimit });
+    const observation = undo.begin({ ...(await engine.start()), rng: [], animationFrames: [] });
+    return { session: openSession(engine, undo), observation };
 }

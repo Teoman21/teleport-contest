@@ -49,8 +49,20 @@ The game is the reference C, compiled to plain JavaScript
   at `sbrk(0)`. Key rules (^Z / ^Y, counts, `#undo N`, cancel, conduct) are
   in `UndoSession`; the C hands each finished `#` line to it
   (`js_ext_cmd`, getline.c) and prints the undo conduct (insight.c).
+- Livesnap (phase2/state/FIELDS.md): `wasm/livesnap.c` writes the record's
+  bundle from the C structures (the current level live, other levels as
+  they were left, kept by goto_level); `wasm/livesnap-import.c` rebuilds a
+  game from one in place of a save file (unixmain.c), then resumes at the
+  command boundary (allmain.c `ext_moveloop_resumed`). Ruleset keys:
+  `wasm/livesnap-tables.{h,c}` from `node wasm/gen-livesnap-tables.mjs`.
+  `js/livesnap.js`: the session envelope, the module extension, schema
+  defaults filled in before import, and the config check that refuses a
+  record. Function statics a record carries are kept at file scope in the
+  JS build (`#define x ext_x` at each site).
+- `wasm/ext.c` + `js/extensions.js`: the JavaScript extension host
+  (phase2/extensions/API.md; Quendor).
 - `phase2-adapter.mjs`: the judge's entry (`createSession`, `step`,
-  `close`; Livesnap still to come).
+  `exportLivesnap`, `close`, `importLivesnap`).
 - `js/play.js` + `js/allmain.js` + `index.html`: browser play on the same
   engine.
 
@@ -88,9 +100,15 @@ The game is the reference C, compiled to plain JavaScript
 2. `node scripts/phase2-undo-test.mjs`: undo/redo checks against the game
    itself (A B C D E F, #undo 5, B C G == A B C G; counts, number pad,
    cancel, conduct, history limit, level changes). All pass.
-3. `node phase2/run-example.mjs`: the kit's worked example (all four
-   features; its first segment is plain NetHack and passes now).
-4. A mismatch means the environment differs from the recorder's: clock,
+3. `node scripts/phase2-livesnap-test.mjs`: the kit's two example saves,
+   exported and compared as the judge compares, then reloaded (export,
+   import, export again). Both pass. `scripts/phase2-livesnap-stress.mjs`
+   reloads the 30 local sessions at many boundaries and plays on from each
+   (178/178 at every 25 keys).
+4. `node phase2/run-example.mjs`: the kit's worked example (all four
+   features). It stops at screen 26, `#version`'s "/dev/urandom" (the
+   reference build's DEV_RANDOM; ours says /dev/random).
+5. A mismatch means the environment differs from the recorder's: clock,
    terminal, files, options, capture timing.
 
 ## Parity notes (each one was a real mismatch)

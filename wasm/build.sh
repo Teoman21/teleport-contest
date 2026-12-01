@@ -109,11 +109,13 @@ rm -f "$B/obj/nh/jsglue.o"
 cp "$ROOT/wasm/ext.c" "$T/src/ext.c"
 cp "$ROOT/wasm/ext.h" "$T/include/ext.h"
 rm -f "$B/obj/nh/ext.o"
-# Livesnap portable saves (phase2/state/FIELDS.md), with the ruleset keys
-# generated from the kit's registry (wasm/gen-livesnap-tables.mjs)
-cp "$ROOT/wasm/livesnap.c" "$T/src/livesnap.c"
+# Livesnap portable saves (phase2/state/FIELDS.md): export, import, and the
+# ruleset keys generated from the kit's registry (wasm/gen-livesnap-tables.mjs)
+for f in livesnap.c livesnap-import.c livesnap-tables.c; do
+    cp "$ROOT/wasm/$f" "$T/src/$f"
+    rm -f "$B/obj/nh/${f%.c}.o"
+done
 cp "$ROOT/wasm/livesnap-tables.h" "$T/include/livesnap-tables.h"
-rm -f "$B/obj/nh/livesnap.o"
 [ "$MODE" = prepare ] && exit 0
 
 # --- 2. toolchain ----------------------------------------------------------

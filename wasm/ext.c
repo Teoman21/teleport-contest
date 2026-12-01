@@ -533,6 +533,18 @@ ext_added_type(int kind, int i)
            : (i < ext_narts ? ext_atypes[i].artinum : -1);
 }
 
+/* a module artifact's number by its id ("<namespace>:<name>"), or 0 */
+int
+ext_artifact_by_key(const char *id)
+{
+    int i;
+
+    for (i = 0; i < ext_narts; i++)
+        if (!strcmp(ext_atypes[i].id, id))
+            return ext_atypes[i].artinum;
+    return 0;
+}
+
 static const char *
 artifact_id(int artinum)
 {
@@ -1962,6 +1974,30 @@ ext_refresh_reflections(void)
 
     for (i = 0; i < nreflections; i++)
         show_reflection(&reflections[i]);
+}
+
+/* Livesnap restore (livesnap-import.c): the active level's overlays come
+   back from the module state that lists them (API.md level.reflectionState),
+   without module code; the first redraw paints them. */
+void
+ext_restore_reflections(void)
+{
+    char *s = js_ext_query("reflections", 0, 0), *p = s;
+    int sx, sy, tx, ty, n;
+
+    nreflections = 0;
+    while (p && (p = strchr(p, '[')) != 0) {
+        if (sscanf(p, "[%d,%d,%d,%d]%n", &sx, &sy, &tx, &ty, &n) == 4
+            && nreflections < EXT_MAX_REFLECTIONS) {
+            reflections[nreflections].sx = sx, reflections[nreflections].sy = sy;
+            reflections[nreflections].tx = tx, reflections[nreflections].ty = ty;
+            nreflections++;
+            p += n;
+        } else {
+            p++;
+        }
+    }
+    free(s);
 }
 
 /* goto_level(), after level_leave: the overlays are transient */
