@@ -71,6 +71,8 @@ extern boolean ext_module_object(struct obj *);
 extern boolean ext_invokable(struct obj *);
 extern const char *ext_fixed(struct obj *);
 extern boolean ext_holds_nothing(struct obj *);
+extern boolean ext_box_otyp(int);
+extern int ext_like_otyp(int);
 extern const char *ext_killer(struct permonst *);
 extern boolean ext_artifact_identified(int);
 extern void ext_monster_color(coordxy, coordxy, int, glyph_info *);

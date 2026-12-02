@@ -1942,6 +1942,7 @@ ext_op_permute(int n, const int *r, const int *order, int step, int nweights,
 #define EXT_MAX_REFLECTIONS 16
 static struct reflection {
     coordxy sx, sy, tx, ty;
+    int shown;          /* the glyph it last painted, or NO_GLYPH */
 } reflections[EXT_MAX_REFLECTIONS];
 static int nreflections = 0;
 
@@ -1966,8 +1967,15 @@ show_reflection(struct reflection *rf)
 {
     int g = reflected_glyph(rf);
 
-    if (g != NO_GLYPH)
+    if (g != NO_GLYPH) {
         show_glyph(rf->tx, rf->ty, g);
+        rf->shown = g;
+    } else if (rf->shown != NO_GLYPH && !slide.on) {
+        /* the source emptied: the target shows what it would without the
+           overlay (API.md reflect) */
+        rf->shown = NO_GLYPH;
+        newsym(rf->tx, rf->ty);
+    }
 }
 
 /* flush_screen(): overlays are recomputed on every flush */
@@ -1995,6 +2003,7 @@ ext_restore_reflections(void)
             && nreflections < EXT_MAX_REFLECTIONS) {
             reflections[nreflections].sx = sx, reflections[nreflections].sy = sy;
             reflections[nreflections].tx = tx, reflections[nreflections].ty = ty;
+            reflections[nreflections].shown = NO_GLYPH;
             nreflections++;
             p += n;
         } else {
@@ -2026,6 +2035,7 @@ ext_op_reflect(int sx, int sy, int tx, int ty)
     }
     reflections[i].sx = sx, reflections[i].sy = sy;
     reflections[i].tx = tx, reflections[i].ty = ty;
+    reflections[i].shown = NO_GLYPH;
     if (reflected_glyph(&reflections[i]) == NO_GLYPH) {
         newsym(tx, ty);
         return 0;
@@ -2968,6 +2978,15 @@ ext_fixed(struct obj *o)
     struct ext_otype *t = o ? ext_otype(o->otyp) : 0;
 
     return (t && *t->fixed) ? t->fixed : 0;
+}
+
+/* a module type like a large box or a chest is a box (obj.h Is_box) */
+boolean
+ext_box_otyp(int otyp)
+{
+    struct ext_otype *t = ext_otype(otyp);
+
+    return t && (t->like == LARGE_BOX || t->like == CHEST);
 }
 
 /* holds: false */
