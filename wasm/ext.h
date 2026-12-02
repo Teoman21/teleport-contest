@@ -35,6 +35,13 @@ extern const char *ext_level_id(d_level *);
 extern void ext_name_branch(void);
 extern const char *ext_branch_noun(void);
 extern const char *ext_branch_title(void);
+extern const char *ext_rules_name(void);    /* insight.c show_conduct() */
+extern char *ext_kept_conducts(void);
+extern boolean ext_level_solved(d_level *, boolean); /* dungeon.c overview */
+extern boolean ext_water_name(coordxy, coordxy, char *); /* waterbody_name */
+extern int ext_notice_count(void);          /* pager.c dohelp() */
+extern char *ext_notice_title(int, char *);
+extern void ext_show_notice(int);
 extern void ext_history_answer(char);  /* topl.c */
 extern const char *ext_proto_name(const char *);
 extern boolean ext_float_at(coordxy, coordxy);
@@ -55,8 +62,15 @@ extern int ext_hook_hero_climb(void);
 extern void ext_hook_level_leave(void);
 extern void ext_hook_level_travel(d_level *, boolean);
 extern void ext_hook_end_turn(void);
-extern void ext_door_pline(coordxy, coordxy, const char *, const char *,
-                           const char *);
+extern void ext_door_mark(coordxy, coordxy, const char *, const char *);
+extern const char *ext_door_line(const char *, char *); /* pline.c */
+/* A door line (API.md door_message): `call` is NetHack's own code that
+   prints it, and the listeners may reword the line it prints. */
+#define DOOR_MSG(x, y, action, command, call) do {                \
+        ext_door_mark((x), (y), (action), (command));              \
+        call;                                                      \
+        ext_door_mark(0, 0, (const char *) 0, (const char *) 0);   \
+    } while (0)
 extern int ext_hook_attack_monster(struct monst *, const char *);
 extern int ext_hook_hero_attack(struct monst *, const char *);
 extern int ext_hook_monster_lifesave(struct monst *);

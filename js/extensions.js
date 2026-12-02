@@ -235,6 +235,74 @@ function moduleUrls(mod, stamp) {
 
 let gamesLoaded = 0;
 
+// A branch definition's rules (API.md "export const definition").
+const DEFINITION_KEYS = ['id', 'nativeRole', 'displayName', 'rulesName', 'conducts', 'direction', 'levels'];
+const LEVEL_KEYS = ['id', 'displayName', 'completionState', 'waterNames', 'stashState', 'floatState',
+    'reflectionState', 'build'];
+const ID = /^[a-z][a-z0-9-]{1,31}$/;
+const STATE = /^[a-z][a-z0-9_]{1,31}$/;
+const plain = (s, max) => typeof s === 'string' && s.length >= 1 && s.length <= max && /^[\x20-\x7e]*$/.test(s);
+
+function checkDefinition(id, def) {
+    const no = (why) => refuse(id, `definition: ${why}`);
+    const extra = (obj, keys) => Object.keys(obj).find((k) => !keys.includes(k));
+    if (extra(def, DEFINITION_KEYS)) no(`unknown field '${extra(def, DEFINITION_KEYS)}'`);
+    if (!ID.test(def.id ?? '')) no('id');
+    if (!plain(def.displayName, 40)) no('displayName is 1 to 40 printable characters');
+    if (def.rulesName !== undefined && !plain(def.rulesName, 40)) no('rulesName');
+    if (def.direction !== 'up') no('a Sokoban replacement climbs "up"');
+    const levels = def.levels;
+    if (!Array.isArray(levels) || levels.length < 1 || levels.length > 5) no('one to five levels');
+    const conducts = def.conducts ?? [];
+    if (!Array.isArray(conducts) || conducts.length > 4) no('at most four conducts');
+    const states = [];
+    for (const c of conducts) {
+        if (!c || !STATE.test(c.state ?? '') || !plain(c.text, 60)) no('a conduct is { state, text }');
+        states.push(c.state);
+    }
+    const ids = new Set();
+    const unique = { floatState: new Set(), reflectionState: new Set(), stashState: new Set() };
+    for (const level of levels) {
+        if (!level || extra(level, LEVEL_KEYS)) no(`level field '${extra(level ?? {}, LEVEL_KEYS)}'`);
+        if (!ID.test(level.id ?? '') || ids.has(level.id)) no(`level id '${level.id}'`);
+        ids.add(level.id);
+        if (level.displayName !== undefined && !plain(level.displayName, 40)) no(`${level.id}: displayName`);
+        if (!STATE.test(level.completionState ?? '')) no(`${level.id}: completionState`);
+        states.push(level.completionState);
+        for (const key of Object.keys(unique)) {
+            if (level[key] === undefined) continue;
+            if (!STATE.test(level[key]) || unique[key].has(level[key])) no(`${level.id}: ${key}`);
+            unique[key].add(level[key]);
+        }
+        if (level.waterNames !== undefined) {
+            const ok = Array.isArray(level.waterNames) && level.waterNames.length > 0
+                && level.waterNames.every((w) => w && /^[a-z][a-z ]{0,29}$/.test(w.name ?? '')
+                    && (w.area === undefined || (Array.isArray(w.area) && w.area.length === 4
+                        && w.area.every(Number.isInteger) && w.area[0] >= 0 && w.area[0] <= w.area[2]
+                        && w.area[2] < 80 && w.area[1] >= 0 && w.area[1] <= w.area[3] && w.area[3] < 21)));
+            if (!ok) no(`${level.id}: waterNames`);
+        }
+        if (typeof level.build !== 'function') no(`${level.id}: build is a function`);
+    }
+    if (new Set(states).size !== states.length) no('completionState and conduct states are distinct');
+}
+
+// A module's license notices (API.md "notices"): a printable title of 1 to
+// 60 characters, and printable ASCII text in lines of at most 79.
+function noticesOf({ mod, exports }) {
+    const notices = exports.notices ?? [];
+    if (!Array.isArray(notices)) refuse(mod.id, 'notices is not an array');
+    const printable = (s) => /^[\x20-\x7e]*$/.test(s);
+    for (const n of notices) {
+        const { title, text } = n ?? {};
+        if (typeof title !== 'string' || !title.length || title.length > 60 || !printable(title))
+            refuse(mod.id, 'a notice title is 1 to 60 printable characters');
+        if (typeof text !== 'string' || text.split('\n').some((l) => l.length > 79 || !printable(l)))
+            refuse(mod.id, `notice '${title}': printable lines of at most 79 characters`);
+    }
+    return notices.map(({ title, text }) => ({ title, text }));
+}
+
 // ── The host ──
 
 export class ExtensionHost {
@@ -249,6 +317,7 @@ export class ExtensionHost {
         this.loaded = [];           // enabled modules, installed: { mod, index, exports }
         this.listeners = new Map(); // event -> [{ index, callback }]
         this.builders = new Map();  // branch level id -> { index, build }
+        this.notices = [];          // the loaded modules' { title, text }, in order
         this.callbacks = new Map(); // des.* function arguments, by id
         this.nextCallback = 1;
         this.pendingText = '';      // door_message's replacement line
@@ -370,6 +439,7 @@ export class ExtensionHost {
         for (const entry of this.loaded) this.declareObjects(entry);
         for (const entry of this.loaded) this.declareMonsters(entry);
         for (const entry of this.loaded) this.declareArtifacts(entry);
+        this.notices = this.loaded.flatMap(noticesOf);
         return 0;
     }
 
@@ -457,6 +527,29 @@ export class ExtensionHost {
             const list = key ? this.readState(level.index)[key] : null;
             return JSON.stringify(Array.isArray(list) ? list : []);
         }
+        // the replacement branch's #overview marks and #conduct lines,
+        // and a module level's water names (pager.c waterbody_name)
+        if (what === 'solved') {
+            const branch = this.branch();
+            const key = branch?.def.levels[x]?.completionState;
+            return key && this.readState(branch.index)[key] === true ? 'y' : 'n';
+        }
+        if (what === 'conducts') {
+            const branch = this.branch();
+            if (!branch) return '';
+            const state = this.readState(branch.index);
+            return (branch.def.conducts ?? []).filter((c) => state[c.state] !== true)
+                .map((c) => c.text).join('\n');
+        }
+        if (what === 'water') {
+            const names = this.currentLevel()?.def.waterNames ?? [];
+            const inside = ([x1, y1, x2, y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
+            return names.find((w) => !w.area || inside(w.area))?.name ?? '';
+        }
+        // the `?` help menu's license notices (ext.c ext_notice_*)
+        if (what === 'notices') return String(this.notices.length);
+        if (what === 'notice_title') return this.notices[x]?.title ?? '';
+        if (what === 'notice') return this.notices[x]?.text ?? '';
         if (what === 'float') {
             const level = this.currentLevel();
             const key = level?.def.floatState;
@@ -465,6 +558,12 @@ export class ExtensionHost {
             return Array.isArray(at) && at[0] === x && at[1] === y ? 'y' : 'n';
         }
         return '';
+    }
+
+    // The module that replaces a branch: { index, def (its definition) }.
+    branch() {
+        const entry = this.loaded.find((e) => e.exports.definition);
+        return entry ? { index: entry.index, def: entry.exports.definition } : null;
     }
 
     // The branch level the hero is on: { index (module), def }.
@@ -570,8 +669,7 @@ export class ExtensionHost {
         const def = exports.definition;
         if (!def) return;
         if (def.nativeRole !== mod.replaces) refuse(mod.id, 'definition.nativeRole differs from module.json replaces');
-        if (!Array.isArray(def.levels) || def.levels.length < 1 || def.levels.length > 5)
-            refuse(mod.id, 'a Sokoban replacement has one to five levels');
+        checkDefinition(mod.id, def);
         this.now('ext_set_branch', index, def.displayName, def.rulesName ?? '');
         for (const level of def.levels) {
             this.now('ext_add_branch_level', level.id, level.displayName ?? level.id);

@@ -694,6 +694,56 @@ ext_branch_title(void)
     return b;
 }
 
+/* The branch's name for its boulder rules in #conduct (rulesName), or 0. */
+const char *
+ext_rules_name(void)
+{
+    return (ext_br.active && *ext_br.rules) ? ext_br.rules : 0;
+}
+
+/* The module's conducts still kept, one "You have been ..." completion per
+   line (definition.conducts); the caller frees it. */
+char *
+ext_kept_conducts(void)
+{
+    return ext_br.active ? js_ext_query("conducts", 0, 0) : 0;
+}
+
+/* Whether a visited branch level is solved, for #overview: its
+   completionState is true in module state.  Elsewhere, NetHack's flag. */
+boolean
+ext_level_solved(d_level *lev, boolean native)
+{
+    int i = ext_level_index(lev);
+    char *s;
+    boolean solved;
+
+    if (i < 0)
+        return native;
+    s = js_ext_query("solved", i, 0);
+    solved = (*s == 'y');
+    free(s);
+    return solved;
+}
+
+/* What waterbody_name() calls a moat square of a branch level that
+   declares waterNames: the first entry whose area holds it, in buf. */
+boolean
+ext_water_name(coordxy x, coordxy y, char *buf)
+{
+    char *s;
+    boolean named;
+
+    if (ext_level_index(&u.uz) < 0)
+        return FALSE;
+    s = js_ext_query("water", x, y);
+    named = (*s != '\0');
+    if (named)
+        Strcpy(buf, s);
+    free(s);
+    return named;
+}
+
 /* A level's label in the wizard menus: its displayName. */
 const char *
 ext_proto_name(const char *proto)
@@ -2805,32 +2855,50 @@ ext_op_set_terrain(int x, int y, int kind)
 
 /* ---- 19. the other hooks (API.md section 3) ---------------------------- */
 
-/* door_message: NetHack's door line, as it would print it, or the first
-   non-empty line a listener returns instead */
+/* door_message.  A door site wraps NetHack's own call that prints the line
+   in DOOR_MSG(x, y, action, command, call) (ext.h), which marks the next
+   line; vpline() hands that line, exactly as it would print it, to
+   ext_door_line(), and prints the first non-empty line a listener returns
+   in its place.  A line NetHack does not print reaches no listener. */
+static struct {
+    coordxy x, y;
+    const char *action, *command; /* action 0: no line is marked */
+} door_mark;
+
 void
-ext_door_pline(coordxy x, coordxy y, const char *action, const char *command,
-               const char *line)
+ext_door_mark(coordxy x, coordxy y, const char *action, const char *command)
 {
+    door_mark.x = x, door_mark.y = y;
+    door_mark.action = action, door_mark.command = command;
+}
+
+const char *
+ext_door_line(const char *line, char *buf)
+{
+    const char *action = door_mark.action;
     char *text;
 
-    if (heard("door_message")) {
-        jreset();
-        jput("{");
-        jkey("x", TRUE), jint(x);
-        JINT("y", y);
-        put_level_name();
-        JSTR("action", action);
-        JSTR("command", command);
-        JSTR("message", line);
-        jput("}");
-        if (dispatch("door_message") == EXT_STRING) {
-            text = js_ext_query("text", 0, 0);
-            pline("%s", text);
-            free(text);
-            return;
-        }
-    }
-    pline("%s", line);
+    if (!action)
+        return line;
+    door_mark.action = 0; /* one line per mark */
+    if (!heard("door_message"))
+        return line;
+    jreset();
+    jput("{");
+    jkey("x", TRUE), jint(door_mark.x);
+    JINT("y", door_mark.y);
+    put_level_name();
+    JSTR("action", action);
+    JSTR("command", door_mark.command);
+    JSTR("message", line);
+    jput("}");
+    if (dispatch("door_message") != EXT_STRING)
+        return line;
+    text = js_ext_query("text", 0, 0);
+    (void) strncpy(buf, text, BUFSZ - 1);
+    buf[BUFSZ - 1] = '\0';
+    free(text);
+    return buf;
 }
 
 /* { ...MonsterView, <key>: <value> } */
@@ -3106,6 +3174,53 @@ ext_monster_after(struct monst *m)
     action_after = FALSE;
     if (!DEADMONSTER(m) && !mon_offmap(m))
         (void) ext_hook_monster_action(m, "after");
+}
+
+/* The `?` help menu's license notices (API.md "notices"), after "The
+   NetHack license." in dohelp().  One is shown as display_file() shows the
+   license: its text goes to a file in the playground, which the pager reads
+   line by line (a final '\n' ends the last line) and which is then gone. */
+#define EXT_NOTICE_FILE "extnotice"
+
+int
+ext_notice_count(void)
+{
+    char *s;
+    int n;
+
+    if (!ext_loaded)
+        return 0;
+    s = js_ext_query("notices", 0, 0);
+    n = atoi(s);
+
+    free(s);
+    return n;
+}
+
+/* the title of notice k, in buf (BUFSZ) */
+char *
+ext_notice_title(int k, char *buf)
+{
+    char *s = js_ext_query("notice_title", k, 0);
+
+    Strcpy(buf, s);
+    free(s);
+    return buf;
+}
+
+void
+ext_show_notice(int k)
+{
+    char *text = js_ext_query("notice", k, 0);
+    FILE *f = fopen(EXT_NOTICE_FILE, "w");
+
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+        display_file(EXT_NOTICE_FILE, TRUE);
+        (void) remove(EXT_NOTICE_FILE);
+    }
+    free(text);
 }
 
 /* ---- 21. NetHack's own save files (save.c, restore.c) ------------------ */
