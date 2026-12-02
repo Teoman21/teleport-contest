@@ -76,17 +76,21 @@ diff --git a/include/display.h b/include/display.h
 diff --git a/include/hack.h b/include/hack.h
 --- a/include/hack.h
 +++ b/include/hack.h
-@@ -1633,6 +1633,12 @@
- #endif /* RNGLOG_IN_RND_C */
+@@ -1634,5 +1634,16 @@
  
  #endif  /* RECOVER_C */
-+
+ 
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +#include "ext.h"
 +#else
 +#define DOOR_MSG(x, y, action, command, call) call
++#define EXT_NMONS 0 /* no module types */
++#define EXT_NOBJS 0
++#define EXT_MAX_OBJS 0
 +#endif
- 
++/* a module monster type (they follow NetHack's own in mons[]) */
++#define ext_mnum(x) ((x) >= NUMMONS && (x) < NUMMONS + EXT_NMONS)
++
  #endif /* HACK_H */
  
 diff --git a/include/obj.h b/include/obj.h
@@ -1040,7 +1044,20 @@ diff --git a/src/files.c b/src/files.c
 diff --git a/src/hack.c b/src/hack.c
 --- a/src/hack.c
 +++ b/src/hack.c
-@@ -2841,13 +2841,31 @@
+@@ -1052,7 +1052,12 @@
+                 } else if (Passes_walls && !may_passwall(x, y)
+                            && In_sokoban(&u.uz)) {
+                     /* soko restriction stays even after puzzle is solved */
++#ifdef __EMSCRIPTEN__ /* a replacement branch says its own name */
++                    pline_The("%s walls resist your ability.",
++                              ext_branch_noun());
++#else
+                     pline_The("Sokoban walls resist your ability.");
++#endif
+                 } else if (flags.mention_walls) {
+                     char buf[BUFSZ];
+                     int glyph = back_to_glyph(x, y),
+@@ -2841,13 +2846,31 @@
          }
  
          if (!test_move(u.ux, u.uy, x - u.ux, y - u.uy, DO_MOVE)) {
@@ -1072,7 +1089,7 @@ diff --git a/src/hack.c b/src/hack.c
          /* Is it dangerous to swim in water or lava? */
          if (swim_move_danger(x, y)) {
              svc.context.move = 0;
-@@ -3234,6 +3252,13 @@
+@@ -3234,6 +3257,13 @@
  pooleffects(
      boolean newspot) /* true if called by spoteffects */
  {
@@ -1672,6 +1689,19 @@ diff --git a/src/mon.c b/src/mon.c
      int m_lev = 0;
      struct monst *mtmp, *m1, *m2, *m3, *m4, *m5, *zm;
  
+diff --git a/src/mondata.c b/src/mondata.c
+--- a/src/mondata.c
++++ b/src/mondata.c
+@@ -1035,7 +1035,8 @@
+         }
+     }
+ 
+-    for (len = 0, i = LOW_PM; i < NUMMONS; i++) {
++    /* (module monster types follow NetHack's own) */
++    for (len = 0, i = LOW_PM; i < NUMMONS + EXT_NMONS; i++) {
+       for (mgend = MALE; mgend < NUM_MGENDERS; mgend++) {
+         size_t m_i_len;
+ 
 diff --git a/src/monmove.c b/src/monmove.c
 --- a/src/monmove.c
 +++ b/src/monmove.c
@@ -1990,6 +2020,15 @@ diff --git a/src/objects.c b/src/objects.c
 diff --git a/src/objnam.c b/src/objnam.c
 --- a/src/objnam.c
 +++ b/src/objnam.c
+@@ -314,7 +314,7 @@
+     unsigned save_nameknown;
+     char *res = 0;
+ 
+-    if (otyp < STRANGE_OBJECT || otyp >= NUM_OBJECTS
++    if (otyp < STRANGE_OBJECT || otyp >= NUM_OBJECTS + EXT_NOBJS
+         || !OBJ_NAME(objects[otyp])) {
+         res = nextobuf();
+         Sprintf(res, "glorkum[%d]", otyp);
 @@ -335,6 +335,19 @@
      if (!obj->oartifact || !has_oname(obj))
          return FALSE;
@@ -2033,6 +2072,24 @@ diff --git a/src/objnam.c b/src/objnam.c
          Strcat(prefix, "empty ");
  
      if (bknown && obj->oclass != COIN_CLASS
+@@ -3501,7 +3521,7 @@
+                     * 0% random generation items to also be considered */
+ {
+     int i, n = 0;
+-    short validobjs[NUM_OBJECTS];
++    short validobjs[NUM_OBJECTS + EXT_MAX_OBJS];
+     const char *zn, *of;
+     boolean check_of;
+     int lo, hi, minglob, maxglob, prob, maxprob = 0;
+@@ -3520,7 +3540,7 @@
+         hi = svb.bases[(uchar) oclass + 1] - 1;
+     } else {
+         lo = MAXOCLASSES; /* STRANGE_OBJECT + 1; */
+-        hi = NUM_OBJECTS - 1;
++        hi = NUM_OBJECTS + EXT_NOBJS - 1; /* module types follow */
+     }
+     /* FIXME:
+      * When this spans classes (the !oclass case), the item
 diff --git a/src/pager.c b/src/pager.c
 --- a/src/pager.c
 +++ b/src/pager.c
@@ -2342,7 +2399,7 @@ diff --git a/src/read.c b/src/read.c
              if (confused || scursed) {
                  mtmp->mflee = mtmp->mfrozen = mtmp->msleeping = 0;
                  mtmp->mcanmove = 1;
-@@ -2199,6 +2227,16 @@
+@@ -2199,7 +2227,17 @@
  
      if (objects[otyp].oc_magic)
          exercise(A_WIS, TRUE);                       /* just for trying */
@@ -2350,15 +2407,30 @@ diff --git a/src/read.c b/src/read.c
 +    /* a module scroll's effect is its module's; doread() uses it up */
 +    if (sobj->oclass == SCROLL_CLASS && ext_module_object(sobj)) {
 +        int r = ext_hook_object_used(sobj, "read");
-+
+ 
 +        if (r != EXT_TRUE && r != EXT_USED_UP)
 +            pline("You have a strange feeling for a moment, then it passes.");
 +        return 0;
 +    }
 +#endif
- 
++
      switch (otyp) {
  #ifdef MAIL_STRUCTURES
+     case SCR_MAIL:
+@@ -3227,11 +3265,11 @@
+     } else {  /* no explicit gender term was specified */
+         d->fem = gender_name_var;
+     }
+-    if (ismnum(d->which))
++    if (ismnum(d->which) || ext_mnum(d->which))
+         return TRUE; /* got one */
+     d->monclass = name_to_monclass(bufp, &d->which);
+ 
+-    if (ismnum(d->which)) {
++    if (ismnum(d->which) || ext_mnum(d->which)) {
+         d->monclass = MAXMCLASSES; /* matters below */
+         return TRUE;
+     } else if (d->monclass == S_invisible) { /* not an actual monster class */
 diff --git a/src/region.c b/src/region.c
 --- a/src/region.c
 +++ b/src/region.c
@@ -2735,6 +2807,23 @@ diff --git a/src/track.c b/src/track.c
 +    utpnt = next;
 +}
 +#endif
+diff --git a/src/trap.c b/src/trap.c
+--- a/src/trap.c
++++ b/src/trap.c
+@@ -7126,8 +7126,13 @@
+             /* log the completion event regardless of whether or not
+                any normal in-game feedback has just been given */
+             livelog_printf(LL_MINORAC | LL_DUMP,
++#ifdef __EMSCRIPTEN__ /* a replacement branch says its own name */
++                           "completed %d%s %s level",
++                           sokonum, ordin(sokonum), ext_branch_noun());
++#else
+                            "completed %d%s Sokoban level",
+                            sokonum, ordin(sokonum));
++#endif
+         }
+     }
+ }
 diff --git a/src/uhitm.c b/src/uhitm.c
 --- a/src/uhitm.c
 +++ b/src/uhitm.c

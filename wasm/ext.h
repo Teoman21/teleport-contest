@@ -4,6 +4,7 @@
 #define EXT_H
 
 #define EXT_NMONS ext_nmons /* module monster types in this game */
+#define EXT_NOBJS ext_nobjs /* module object types in this game */
 
 /* hook answers */
 #define EXT_PASS     0
