@@ -18,6 +18,11 @@ contract.
   50 × (262144/B)^0.25. Our compiled engine is a few multi-megabyte lines,
   so any rebuild re-adds the whole file (~10 MB ≈ 20/50). Keep it small
   (`-Oz`, one build); keep our own JS lean and readable.
+- Diff Readability is an LLM answering questions about the `"sources"`
+  diff (comments stripped). So `"sources"` lists the C behind the engine
+  too (`wasm/*.c`, `*.h`, the port patch, build.sh): without it the
+  readers see only the compiled file. Keep that C plain and its names
+  telling.
 - `node phase2/score-diff.mjs 552da2833656157b233e8243a325ae86def01457`
   computes it for HEAD (commit first).
 
@@ -60,7 +65,15 @@ The game is the reference C, compiled to plain JavaScript
   record. Function statics a record carries are kept at file scope in the
   JS build (`#define x ext_x` at each site).
 - `wasm/ext.c` + `js/extensions.js`: the JavaScript extension host
-  (phase2/extensions/API.md; Quendor).
+  (phase2/extensions/API.md; Quendor). Module types are appended after
+  NUMMONS / NUM_OBJECTS (`EXT_NMONS`, `EXT_NOBJS`; room for
+  `EXT_MAX_MONS`/`EXT_MAX_OBJS` in config.h), so any C loop that stops
+  at the base game's last type misses them (wishes, ^G, name lookups).
+  Hooks are dispatched only when a module listens, so a game without
+  modules draws no extra random numbers. Door lines go through
+  `DOOR_MSG(x, y, action, command, call)`: it marks the next pline, and
+  `vpline` hands that line to `door_message`, which may replace it.
+  Literal "Sokoban" texts use `ext_branch_noun()` / `ext_branch_title()`.
 - `phase2-adapter.mjs`: the judge's entry (`createSession`, `step`,
   `exportLivesnap`, `close`, `importLivesnap`).
 - `js/play.js` + `js/allmain.js` + `index.html`: browser play on the same
