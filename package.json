@@ -14,7 +14,17 @@
   },
   "phase2": {
     "sources": [
-      "js"
+      "js",
+      "wasm/build.sh",
+      "wasm/ext.c",
+      "wasm/ext.h",
+      "wasm/gen-livesnap-tables.mjs",
+      "wasm/jsglue.c",
+      "wasm/livesnap-import.c",
+      "wasm/livesnap-tables.h",
+      "wasm/livesnap.c",
+      "wasm/livesnap.h",
+      "wasm/patches/009-javascript-port.patch"
     ]
   }
 }
