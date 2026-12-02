@@ -25,9 +25,12 @@
 #include "func_tab.h"
 #include "wintty.h"
 #include "livesnap-tables.h"
+#include "livesnap.h"
 #include <emscripten.h>
 
 #define IMPORT_PATH "/nh/livesnap-import.json"
+
+extern void ext_set_worm(struct monst *, const coord *, int, long); /* worm.c */
 
 /* ---- JSON reading ------------------------------------------------------ */
 
@@ -498,7 +501,7 @@ read_object(struct jv *r)
     o->oeroded2 = GI(c, "secondaryDamage");
     o->oerodeproof = GB(c, "damageProof");
     o->recharged = GI(c, "rechargeCount");
-    if (GB(c, "onIce"))
+    if (GB(c, "onIce") && !o->recharged)
         o->recharged = 1;
     o->olocked = GB(c, "locked") || GB(um, "olocked");
     o->obroken = GB(c, "broken") || GB(um, "obroken");
@@ -523,7 +526,8 @@ read_object(struct jv *r)
     if (o->how_lost > 4)
         o->how_lost = 0;
     o->bypass = GB(um, "bypass");
-    o->usecount = GI(um, "usecount");
+    if (!GI(r, "studyCount"))
+        o->usecount = GI(um, "usecount");
 
     /* the type-selected fields (livesnap.c put_object_state) */
     kind = LSK_OBJDEF[like].state;
@@ -593,7 +597,8 @@ read_object(struct jv *r)
     case LSK_SK_NOVEL:
         if (kind == LSK_SK_NOVEL)
             o->novelidx = GI(r, "novelIndex");
-        spe = GI(r, "studyCount");
+        o->spestudied = GI(r, "studyCount");
+        spe = GI(um, "spe");
         break;
     case LSK_SK_SCARE_MONSTER_SCROLL:
         s = GS(r, "pickupState");
@@ -932,6 +937,8 @@ read_monster(struct jv *r, boolean nested)
     m->mgenmklev = GB(st, "generatedWithLevel");
     read_appearance(J(r, "appearance"), &ap_type, &appearance, &corpsenm);
     m->m_ap_type = ap_type, m->mappearance = appearance;
+    if (GB(J(r, "appearance"), "descriptionKnown"))
+        m->m_ap_type |= M_AP_F_DKNOWN;
     if (corpsenm != NON_PM) {
         newmcorpsenm(m);
         MCORPSENM(m) = corpsenm;
@@ -1017,7 +1024,7 @@ read_remembered_glyph(struct jv *g)
                                       : GLYPH_STATUE_MALE_OFF));
         }
         if (dk && !strcmp(dk, "object class"))
-            otyp = KEYIX(LSK_OBJCLASS, GS(d, "objectClass")) - 1 + FIRST_OBJECT;
+            otyp = KEYIX(LSK_OBJCLASS, GS(d, "objectClass")); /* generic [n] */
         else
             otyp = otyp_of(GS(d, dk && !strcmp(dk, "appearance")
                                      ? "appearance" : "object"));
@@ -1075,9 +1082,10 @@ read_hero(struct jv *h)
     int i, mndx;
     unsigned appearance;
     uchar ap_type;
-    static const char *const trap_kinds[] = { "bear trap", "pit", "web",
-                                              "lava", "embedded in floor",
-                                              "buried ball" };
+    static const char *const trap_kinds[] = { "none", "bear trap", "pit",
+                                              "web", "lava",
+                                              "embedded in floor",
+                                              "buried ball" }; /* TT_* */
 
     u.ux = GX(h, "position"), u.uy = GY(h, "position");
     u.ux0 = GX(h, "previousPosition"), u.uy0 = GY(h, "previousPosition");
@@ -1200,9 +1208,10 @@ read_hero(struct jv *h)
     u.urideturns = GL(v, "totalRidingTurns");
     v = J(h, "punishment");
     u.bc_felt = GI(v, "feltMask");
+    /* listed bottom-up: the chain last is BCPOS_CHAIN (chain on top) */
     u.bc_order = jlen(J(v, "displayOrder")) == 2
-                     ? ((s = jstr(JA(J(v, "displayOrder"), 0)))
-                        && !strcmp(s, "chain") ? 1 : 2) /* BCPOS_CHAIN, _BALL */
+                     ? ((s = jstr(JA(J(v, "displayOrder"), 1)))
+                        && !strcmp(s, "chain") ? 1 : 2)
                      : 0;
     u.bglyph = read_remembered_glyph(J(v, "ballUnderlyingGlyph"));
     u.cglyph = read_remembered_glyph(J(v, "chainUnderlyingGlyph"));
@@ -1332,8 +1341,7 @@ link_hero(struct jv *h)
 
     for (i = 0; i < SIZE(slots); i++)
         *slots[i].slot = OBJ_BY_ID(jid(J(e, slots[i].key)));
-    if (J(e, "skin")->t == 'o')
-        uarm = OBJ_BY_ID(jid(J(e, "skin")));
+    uskin = OBJ_BY_ID(jid(J(e, "skin")));
     uball = OBJ_BY_ID(jid(J(p, "ball")));
     uchain = OBJ_BY_ID(jid(J(p, "chain")));
     u.ustuck = MON_BY_ID(jid(J(J(h, "swallowing"), "stuckTo")));
@@ -1628,7 +1636,7 @@ read_engravings(struct jv *engrs, struct jv *order)
     for (i = jlen(order) - 1; i >= 0; i--) {
         const char *id = jstr(JA(order, i));
         struct jv *r = J(engrs, id ? id : "");
-        const char *txt[text_states];
+        const char *txt[text_states], *full[text_states];
         unsigned smem = 1;
         int k;
         struct engr *e;
@@ -1636,22 +1644,29 @@ read_engravings(struct jv *engrs, struct jv *order)
         txt[actual_text] = GS(r, "actualText");
         txt[remembered_text] = GS(r, "rememberedText");
         txt[pristine_text] = GS(r, "pristineText");
+        /* the storage keeps any wiped-off prefix (9.2 recoverableText) */
+        full[actual_text] = GS(r, "recoverableText");
+        full[remembered_text] = GS(r, "recoverableRememberedText");
+        full[pristine_text] = 0;
         for (k = 0; k < text_states; k++) {
             if (!txt[k])
                 txt[k] = "";
-            if (strlen(txt[k]) + 1 > smem)
-                smem = (unsigned) strlen(txt[k]) + 1;
+            if (!full[k] || strlen(full[k]) < strlen(txt[k]))
+                full[k] = txt[k];
+            if (strlen(full[k]) + 1 > smem)
+                smem = (unsigned) strlen(full[k]) + 1;
         }
         e = newengr(smem * 3);
         (void) memset(e, 0, smem * 3 + sizeof (struct engr));
         e->nxt_engr = head_engr;
         head_engr = e;
         e->engr_x = GX(r, "position"), e->engr_y = GY(r, "position");
-        e->engr_txt[actual_text] = engr_text_space(e);
-        e->engr_txt[remembered_text] = e->engr_txt[actual_text] + smem;
-        e->engr_txt[pristine_text] = e->engr_txt[remembered_text] + smem;
-        for (k = 0; k < text_states; k++)
-            Strcpy(e->engr_txt[k], txt[k]);
+        for (k = 0; k < text_states; k++) {
+            char *base = engr_text_space(e) + k * smem;
+
+            Strcpy(base, full[k]);
+            e->engr_txt[k] = base + strlen(full[k]) - strlen(txt[k]);
+        }
         e->engr_time = GL(r, "completionMove");
         k = lsk(types, SIZE(types), GS(r, "type"));
         e->engr_type = k < 0 ? DUST : k;
@@ -1910,6 +1925,28 @@ place_level_entities(struct jv *L)
     }
 }
 
+/* 9.6: the level's long worms, their segments put on the map */
+static void
+read_worms(struct jv *worms)
+{
+    static coord segs[COLNO * ROWNO];
+    int i, k;
+
+    for (i = 0; i < jlen(worms); i++) {
+        struct jv *w = &worms->v[i], *sg = J(w, "segments");
+        struct monst *m = MON_BY_ID(jid(J(w, "monster")));
+        int n = jlen(sg) < SIZE(segs) ? jlen(sg) : SIZE(segs);
+
+        if (!m || !m->wormno)
+            continue;
+        for (k = 0; k < n; k++) {
+            segs[k].x = (coordxy) jnum(JA(JA(sg, k), 0));
+            segs[k].y = (coordxy) jnum(JA(JA(sg, k), 1));
+        }
+        ext_set_worm(m, segs, n, GL(w, "nextGrowthMove"));
+    }
+}
+
 /* Build a level from its document as the level in memory (u.uz is its
    address).  Its timers, which the global part schedules, come later. */
 static void
@@ -1931,6 +1968,7 @@ read_level(struct jv *L)
     read_objects(J(ents, "objects"));
     read_monsters(J(ents, "monsters"));
     place_level_entities(L);
+    read_worms(J(ents, "worms"));
     read_traps(J(ents, "traps"), J(ord, "traps"));
     read_engravings(J(ents, "engravings"), J(ord, "engravings"));
     read_stairs(J(ents, "stairs"), J(ord, "stairs"));
@@ -2411,6 +2449,15 @@ read_knowledge(struct jv *k, struct jv *overlays)
             continue;
         objects[i].oc_name_known = GB(v, "nameKnown");
         objects[i].oc_encountered = GB(v, "encountered");
+        /* prices seen; null pairs are C's reversed unseen sentinel */
+        objects[i].oc_sell_minseen = J(v, "sellPriceMinimumSeen")->t == 'z'
+                                         ? 0UL - 1UL : (unsigned long) GL(v, "sellPriceMinimumSeen");
+        objects[i].oc_sell_maxseen = J(v, "sellPriceMaximumSeen")->t == 'z'
+                                         ? 0UL : (unsigned long) GL(v, "sellPriceMaximumSeen");
+        objects[i].oc_buy_minseen = J(v, "buyPriceMinimumSeen")->t == 'z'
+                                        ? 0UL - 1UL : (unsigned long) GL(v, "buyPriceMinimumSeen");
+        objects[i].oc_buy_maxseen = J(v, "buyPriceMaximumSeen")->t == 'z'
+                                        ? 0UL : (unsigned long) GL(v, "buyPriceMaximumSeen");
         free(objects[i].oc_uname), objects[i].oc_uname = 0;
         if ((s = GS(v, "userName")) != 0)
             objects[i].oc_uname = dupstr(s);
@@ -2434,6 +2481,7 @@ read_knowledge(struct jv *k, struct jv *overlays)
 /* ---- 11.3: progress ------------------------------------------------------------ */
 
 extern void ext_set_artifact_bits(int, const boolean *);   /* artifact.c */
+extern void ext_set_oracles(const int *, int);              /* rumors.c */
 extern void ext_set_artifact_discovered(int, int);
 
 static void
@@ -2504,6 +2552,20 @@ read_progress(struct jv *p)
     }
     if ((s = GS(p, "castleTune")) != 0)
         Strcpy(svt.tune, s);
+    /* the oracles still to tell, by their place in the oracle file */
+    v = J(p, "remainingOracles");
+    {
+        int *idx = (int *) alloc((unsigned) (jlen(v) + 1) * sizeof (int));
+
+        for (i = 0; i < jlen(v); i++) {
+            const char *key = jstr(JA(v, i));
+
+            idx[i] = !key ? -1 : !strcmp(key, "scornful oracle") ? 0
+                     : !strncmp(key, "oracle ", 7) ? atoi(key + 7) : -1;
+        }
+        ext_set_oracles(idx, jlen(v));
+        free(idx);
+    }
     k = J(p, "immediateKiller");
     svk.killer.name[0] = 0;
     if (k->t == 'o') {
@@ -2611,7 +2673,7 @@ read_command_context(struct jv *c)
         gx.xlock.usedtime = GI(v, "usedTurns");
         gx.xlock.chance = GI(v, "successChance");
         gx.xlock.magic_key = GB(v, "magicKey");
-        s = GS(m, "tool");
+        s = GS(m, GS(m, "force") ? "force" : "tool");
         gx.xlock.picktyp = !s ? 0 : !strcmp(s, "skeleton key") ? SKELETON_KEY
                            : !strcmp(s, "lock pick") ? LOCK_PICK
                            : !strcmp(s, "credit card") ? CREDIT_CARD
@@ -2647,6 +2709,8 @@ read_command_context(struct jv *c)
     i = GI(v, "nextCharacterIndex");
     x->engraving.nextc = i ? x->engraving.text + i : (char *) 0;
     x->engraving.stylus = OBJ_BY_ID(jid(J(v, "stylus")));
+    if (!x->engraving.stylus && *x->engraving.text)
+        x->engraving.stylus = &hands_obj;   /* engraving with a finger */
     {
         static const char *const types[] = { "", "dust", "engraving", "burn",
                                              "mark", "blood", "headstone" };
@@ -2923,8 +2987,6 @@ read_global_entities(struct jv *g)
                                       (struct monst *) 0, (struct obj *) 0);
     for (o = gm.migrating_objs; o; o = o->nobj)
         read_migration(o, J(entry(objs, "object", o->o_id), "placement"));
-    gb.billobjs = chain_objects(J(ord, "billObjects"), OBJ_ONBILL,
-                                (struct monst *) 0, (struct obj *) 0);
     for (i = 0; i < jlen(J(ord, "migratingMonsters")); i++) {
         if (!(m = MON_BY_ID(jid(JA(J(ord, "migratingMonsters"), i)))))
             continue;
@@ -2935,12 +2997,8 @@ read_global_entities(struct jv *g)
 
 /* ---- the bundle ------------------------------------------------------------- */
 
-struct stored_level {     /* livesnap.c: the levels the hero has left */
-    int ledger;
-    char *doc;
-    char *room_order;
-};
-extern struct stored_level stored[MAXLINFO];
+extern void ext_livesnap_capture_level(long);           /* livesnap.c */
+extern void ext_quest_text_load(void);                  /* questpgr.c */
 extern void ext_show_message(const char *, boolean);   /* topl.c */
 extern void ext_restore_reflections(void);              /* ext.c */
 
@@ -2961,6 +3019,84 @@ utc_time(const char *s)
     days = 365L * y + y / 4 - y / 100 + y / 400
            + (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1 - 719468L;
     return (time_t) (days * 86400L + h * 3600L + mi * 60L + se);
+}
+
+/* the ledger of the level whose shopkeeper bills a shop-bill object */
+static int
+bill_level(struct jv *g, long oid)
+{
+    struct jv *p = J(entry(J(J(g, "entities"), "objects"), "object", oid),
+                     "placement");
+    const char *ref = jstr(J(J(p, "shopkeeper"), "$ref"));
+
+    return (ref && !strncmp(ref, "level:", 6)) ? atoi(ref + 6) : 0;
+}
+
+/* 10.2: the bill objects a level keeps, in their batch's order */
+static struct obj *
+level_bills(struct jv *g, int ledger)
+{
+    struct jv *ids = J(J(g, "ordering"), "billObjects");
+    struct obj *head = 0, **tail = &head, *o;
+    int i;
+
+    for (i = 0; i < jlen(ids); i++) {
+        long oid = jid(JA(ids, i));
+
+        if (bill_level(g, oid) != ledger || !(o = OBJ_BY_ID(oid)))
+            continue;
+        o->where = OBJ_ONBILL;
+        o->nobj = 0;
+        *tail = o, tail = &o->nobj;
+    }
+    return head;
+}
+
+/* a level's bill objects went into its file with it: forget them here */
+static void
+forget_bills(struct jv *g, int ledger)
+{
+    int i;
+
+    for (i = 0; i < nobjs; i++)
+        if (bill_level(g, objmap[i].id) == ledger)
+            objmap[i].id = 0, objmap[i].p = 0;
+}
+
+/* The light list in the global ordering's live batch (FIELDS.md 10.2): the
+   global lights and the current level's, each made by its own part. */
+static void
+order_lights(struct jv *refs)
+{
+    light_source *head = 0, **tail = &head, **pp, *ls;
+    int i;
+
+    for (i = 0; i < jlen(refs); i++) {
+        const char *ref = jstr(J(JA(refs, i), "$ref")), *id;
+
+        if (!ref || !(id = strrchr(ref, '/')))
+            continue;
+        id++;
+        for (pp = &gl.light_base; (ls = *pp) != 0; pp = &ls->next) {
+            char b[64];
+
+            if (ls->type == LS_OBJECT)
+                Sprintf(b, "light:object:%u", ((struct obj *) ls->id.a_obj)->o_id);
+            else if (ls->id.a_monst == &gy.youmonst)
+                Strcpy(b, "light:hero");
+            else
+                Sprintf(b, "light:monster:%u", ((struct monst *) ls->id.a_monst)->m_id);
+            if (!strcmp(b, id))
+                break;
+        }
+        if (!ls)
+            continue;
+        *pp = ls->next;
+        ls->next = 0;
+        *tail = ls, tail = &ls->next;
+    }
+    *tail = gl.light_base;
+    gl.light_base = head;
 }
 
 /* Timers in the scheduler's queue order (the levels' were taken out with
@@ -3074,6 +3210,8 @@ ext_livesnap_import(void)
     read_global_entities(g);
     read_history(J(g, "history"));
     iflags.undo = GB(J(&rec, "settings"), "historyEnabled");
+    if (GB(J(J(g, "scriptState"), "data"), "questTextLoaded"))
+        ext_quest_text_load();
     here = u.uz;
 
     /* 3. the other levels, each built and written to its level file */
@@ -3093,18 +3231,17 @@ ext_livesnap_import(void)
         read_level(L);
         read_map_descriptions(J(L, "extensions"));
         read_timers(timers, queue, taken, id);
+        gb.billobjs = level_bills(g, ledger);
         svo.omoves = GL(L, "lastActiveMove");
+        ext_livesnap_capture_level(svo.omoves); /* as a restore keeps it */
         if (!(nhfp = create_levelfile(ledger, whynot)))
             panic("livesnap import: %s", whynot);
         nhfp->mode = WRITING | FREEING;
         savelev(nhfp, (xint8) ledger);
         close_nhfile(nhfp);
         svl.level_info[ledger].flags |= LFILE_EXISTS;
-        free(stored[ledger].doc), free(stored[ledger].room_order);
-        stored[ledger].doc = jtext(L);
-        stored[ledger].room_order = jtext(J(ref, "roomOrder"));
-        stored[ledger].ledger = ledger;
         nobjs = mark, nmons = mmark; /* freed with the level */
+        forget_bills(g, ledger);
     }
 
     /* 4. the current level, then dorecover()'s closing steps */
@@ -3113,8 +3250,12 @@ ext_livesnap_import(void)
     cur = J(parts, curid ? curid : "");
     read_level(cur);
     read_map_descriptions(J(cur, "extensions"));
+    gb.billobjs = level_bills(g, ledger_no(&u.uz));
     read_timers(timers, queue, taken, curid);
     order_timers(queue);
+    read_light_sources(J(J(g, "entities"), "lightSources"),
+                       J(J(g, "ordering"), "lightSources"));
+    order_lights(J(J(g, "ordering"), "lightSources"));
     link_hero(J(g, "hero"));
     if (u.usteed && svl.level.monsters[u.usteed->mx][u.usteed->my] == u.usteed)
         svl.level.monsters[u.usteed->mx][u.usteed->my] = 0;

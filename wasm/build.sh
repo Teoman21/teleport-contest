@@ -120,6 +120,7 @@ for f in livesnap.c livesnap-import.c livesnap-tables.c; do
     rm -f "$B/obj/nh/${f%.c}.o"
 done
 cp "$ROOT/wasm/livesnap-tables.h" "$T/include/livesnap-tables.h"
+cp "$ROOT/wasm/livesnap.h" "$T/include/livesnap.h"
 [ "$MODE" = prepare ] && exit 0
 
 # --- 2. toolchain ----------------------------------------------------------

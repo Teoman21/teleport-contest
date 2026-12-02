@@ -25,6 +25,7 @@
 #include "func_tab.h"
 #include "wintty.h"
 #include "livesnap-tables.h"
+#include "livesnap.h"
 #include <emscripten.h>
 
 
@@ -67,11 +68,13 @@ static const char *const engraving_types[] = { "", "dust", "engraving",
                                                 "headstone" };
 static unsigned long long ext_game_seed(void);
 static boolean ext_plane_bubble_up(void);
-static boolean ext_quest_text_loaded(void);
+extern boolean ext_quest_text_loaded(void);   /* questpgr.c */
 static const char *ext_message_window_text(void);
 static struct ext_statics *ext_statics(void);
 extern long ext_align_oldmoves;
 extern s_level *ext_align_lev;
+extern int ext_worm_segments(int, coord *, int, long *);  /* worm.c */
+extern int ext_oracle_index(int);                         /* rumors.c */
 extern NhRegion *ext_region(int);                       /* region.c */
 extern int ext_like_otyp(int);                 /* ext.c */
 extern void ext_put_level_extensions(void);    /* ext.c: map descriptions */
@@ -684,8 +687,8 @@ put_remembered_glyph(int glyph)
 
             if (glyph_is_generic_object(glyph)) {
                 KS("kind", "object class");
-                KS("objectClass", tbl(LSK_OBJCLASS, LSK_OBJCLASS_N,
-                                      otyp - FIRST_OBJECT + 1));
+                /* the generic object [n] stands for class n */
+                KS("objectClass", tbl(LSK_OBJCLASS, LSK_OBJCLASS_N, otyp));
             } else if (!OBJ_NAME(objects[otyp])) {
                 KS("kind", "appearance");
                 KS("appearance", OBJKEY(otyp));
@@ -705,6 +708,21 @@ put_remembered_glyph(int glyph)
 
 static const char *cur_part;    /* the part being written: "global" or level */
 static char level_part[32];      /* "level:<n>" of the level being written */
+static boolean leaving;          /* it is a level the hero is leaving (or a
+                                    restore is writing to its file) */
+static long level_moves;         /* that level's last active move */
+
+/* JSON text of members or elements, after any written before them */
+static void
+raw_list(const char *s)
+{
+    if (!s || !*s)
+        return;
+    if (need_comma[jdepth])
+        raw(",");
+    raw(s);
+    need_comma[jdepth] = 1;
+}
 
 /* a reference to an entity owned by `part` */
 static void
@@ -765,6 +783,18 @@ v_monref(struct monst *m)
         v_ref_in(monster_part(m), "monsters", "monster", m->m_id);
 }
 
+/* the part that owns a light source: its target's (FIELDS.md 9.4); the
+   hero's own light is global */
+static const char *
+light_part(light_source *ls)
+{
+    if (ls->type == LS_OBJECT)
+        return object_part((struct obj *) ls->id.a_obj);
+    if (ls->id.a_monst == &gy.youmonst)
+        return "global";
+    return monster_part((struct monst *) ls->id.a_monst);
+}
+
 /* ---- 7: objects --------------------------------------------------------- */
 
 static void put_monster_record(struct monst *, boolean nested);
@@ -814,9 +844,16 @@ put_object_placement(struct obj *o)
         KS("kind", "monster-inventory");
         key("monster"), v_monref(o->ocarry);
         break;
-    case OBJ_ONBILL:
+    case OBJ_ONBILL: {
+        struct monst *shk;
+
         KS("kind", "shop-bill");
+        for (shk = fmon; shk; shk = shk->nmon)
+            if (shk->isshk && onshopbill(o, shk, TRUE))
+                break;
+        key("shopkeeper"), v_monref(shk);
         break;
+    }
     case OBJ_MIGRATING: {
         d_level to, from;
         long mask = o->owornmask;
@@ -948,8 +985,10 @@ put_object_state(struct obj *o, long *unmodeled_spe)
     case LSK_SK_NOVEL:
         if (kind == LSK_SK_NOVEL)
             KI("novelIndex", o->novelidx);
-        if (spe) /* default 0, left out as the reference does */
-            KI("studyCount", spe);
+        if (o->spestudied) /* default 0, left out as the reference does */
+            KI("studyCount", o->spestudied);
+        if (spe)
+            *unmodeled_spe = spe;
         break;
     case LSK_SK_SCARE_MONSTER_SCROLL:
         KS("pickupState", spe ? "picked up" : "untouched");
@@ -968,6 +1007,8 @@ put_object_state(struct obj *o, long *unmodeled_spe)
         KI("stackVariant", spe);
         break;
     default:
+        if (spe)
+            *unmodeled_spe = spe;
         break;
     }
 }
@@ -1075,8 +1116,7 @@ put_object_record(struct obj *o)
         KI("olocked", 1);
     if (o->bypass)
         KI("bypass", 1);
-    if (o->usecount && o->otyp != SPE_NOVEL
-        && objects[like].oc_class != SPBOOK_CLASS)
+    if (o->usecount && objects[like].oc_class != SPBOOK_CLASS)
         KI("usecount", o->usecount);
     obj_end();
     key("extensions"), obj_begin(), obj_end();
@@ -1244,7 +1284,7 @@ put_monster_extra(struct monst *m)
         }
         arr_end();
         KB("occupancyRecheckPending", e->bill_p == (struct bill_x *) -1000);
-        K64("breakSequence", e->break_seq);
+        KI("breakSequence", e->break_seq);
         KB("sequenceWasPeaceful", e->seq_peaceful);
         KI("visitCount", e->visitct);
         KS("customerName", e->customer);
@@ -1269,7 +1309,7 @@ put_monster_extra(struct monst *m)
         KI("warningCount", e->warncnt);
         KI("dropGoldDemandCount", e->dropgoldcnt);
         KB("released", e->gddone);
-        KI("witnessFlags", e->witness);
+        K64("witnessFlags", e->witness);
         key("fakeCorridor");
         arr_begin();
         for (i = 0; i < e->fcend; i++) {
@@ -1336,7 +1376,7 @@ put_monster_record(struct monst *m, boolean nested)
 
     obj_begin();
     key("id"), v_id("monster", m->m_id);
-    KS("species", MONKEY(monsndx(m->data)));
+    KS("species", MONKEY(m->data ? monsndx(m->data) : m->mnum));
     key("originalShapechangerSpecies");
     if (m->cham >= LOW_PM)
         v_str(MONKEY(m->cham));
@@ -1432,9 +1472,9 @@ put_monster_record(struct monst *m, boolean nested)
     KB("generatedWithLevel", m->mgenmklev);
     obj_end();
     key("appearance");
-    put_appearance(m->m_ap_type, m->mappearance,
+    put_appearance(M_AP_TYPE(m), m->mappearance,
                    has_mcorpsenm(m) ? MCORPSENM(m) : NON_PM,
-                   FALSE);
+                   (m->m_ap_type & M_AP_F_DKNOWN) != 0);
     key("inventory");
     arr_begin();
     for (o = m->minvent; o; o = o->nobj)
@@ -1461,7 +1501,7 @@ put_monster_record(struct monst *m, boolean nested)
     key("extensions"), obj_begin(), obj_end();
     key("unmodeledState");
     obj_begin();
-    if (st & ~(MON_DETACH | MON_MIGRATING | MON_LIMBO | MON_OFFMAP
+    if (st & ~(MON_DETACH | MON_MIGRATING | MON_LIMBO
                | MON_ENDGAME_FREE | MON_ENDGAME_MIGR | MON_OBLITERATE
                | MON_BUBBLEMOVE | MON_STILL_ARRIVING))
         KI("mstate", st);
@@ -1513,9 +1553,10 @@ put_hero_record(void)
 {
     int i;
     struct obj *o;
-    static const char *const trap_kinds[] = { "bear trap", "pit", "web",
-                                              "lava", "embedded in floor",
-                                              "buried ball" };
+    static const char *const trap_kinds[] = { "none", "bear trap", "pit",
+                                              "web", "lava",
+                                              "embedded in floor",
+                                              "buried ball" }; /* TT_* */
 
     obj_begin();
     KC("position", u.ux, u.uy);
@@ -1589,8 +1630,8 @@ put_hero_record(void)
     put_attribute_set("savedHumanMaximumAttributes", &u.mamax);
     KS("savedHumanGender", gender_key(u.mfemale));
     key("appearance");
-    put_appearance(gy.youmonst.m_ap_type, gy.youmonst.mappearance,
-                   NON_PM, FALSE);
+    put_appearance(M_AP_TYPE(&gy.youmonst), gy.youmonst.mappearance,
+                   NON_PM, (gy.youmonst.m_ap_type & M_AP_F_DKNOWN) != 0);
     obj_end();
     key("attributes");
     obj_begin();
@@ -1670,7 +1711,8 @@ put_hero_record(void)
     obj_end();
     key("trap");
     obj_begin();
-    KS("kind", u.utrap ? trap_kinds[u.utraptype % 6] : "none");
+    KS("kind", u.utrap && u.utraptype < SIZE(trap_kinds)
+                   ? trap_kinds[u.utraptype] : "none");
     KI("remainingTurns", u.utrap);
     obj_end();
     key("swallowing");
@@ -1695,10 +1737,10 @@ put_hero_record(void)
     if (uball && uchain && uball->where == OBJ_FLOOR
         && uchain->where == OBJ_FLOOR && uball->ox == uchain->ox
         && uball->oy == uchain->oy) {
-        if (u.bc_order == 1) /* BCPOS_CHAIN in ball.c: chain on top */
-            v_str("chain"), v_str("ball");
-        else
+        if (u.bc_order == 1) /* BCPOS_CHAIN: chain on top, listed last */
             v_str("ball"), v_str("chain");
+        else if (u.bc_order == 2) /* BCPOS_BALL */
+            v_str("chain"), v_str("ball");
     }
     arr_end();
     /* never punished, the C still has its zeroed start; the reference
@@ -1711,7 +1753,7 @@ put_hero_record(void)
     key("primaryWeapon"), v_objref(uwep);
     key("secondaryWeapon"), v_objref(uswapwep);
     key("quiver"), v_objref(uquiver);
-    key("armor"), v_objref(uarm && !(uarm->owornmask & I_SPECIAL) ? uarm : 0);
+    key("armor"), v_objref(uarm);
     key("cloak"), v_objref(uarmc);
     key("helmet"), v_objref(uarmh);
     key("shield"), v_objref(uarms);
@@ -1722,7 +1764,7 @@ put_hero_record(void)
     key("leftRing"), v_objref(uleft);
     key("rightRing"), v_objref(uright);
     key("facewear"), v_objref(ublindf);
-    key("skin"), v_objref(uarm && (uarm->owornmask & I_SPECIAL) ? uarm : 0);
+    key("skin"), v_objref(uskin);   /* dragon scales grown into */
     KB("showBashingReminder", gu.unweapon);
     obj_end();
     key("inventory");
@@ -2329,11 +2371,44 @@ put_regions(void)
         for (k = 0; k < r->n_monst; k++)
             v_id("monster", r->monsters[k]);
         arr_end();
-        KI("monsterRosterCapacity", r->max_monst);
+        KI("monsterRosterCapacity", leaving ? r->n_monst : r->max_monst);
         KB("visible", r->visible);
         KS("displaySymbol", r->arg.a_int ? "poison cloud" : "cloud");
         KI("damage", r->arg.a_int);
         key("extensions"), obj_begin(), obj_end();
+        obj_end();
+    }
+    obj_end();
+}
+
+/* 9.6: the level's long worms, by worm number */
+static void
+put_worms(void)
+{
+    static coord segs[COLNO * ROWNO];
+    struct monst *m;
+    long grow;
+    char b[32];
+    int i, k, n;
+
+    key("worms");
+    obj_begin();
+    for (i = 1; i < MAX_NUM_WORMS; i++) {
+        if ((n = ext_worm_segments(i, segs, SIZE(segs), &grow)) < 0)
+            continue;
+        for (m = fmon; m && m->wormno != i; m = m->nmon)
+            continue;
+        Sprintf(b, "worm:%d", i);
+        key(b);
+        obj_begin();
+        KS("id", b);
+        key("monster"), v_monref(m);
+        key("segments");
+        arr_begin();
+        for (k = 0; k < n; k++)
+            v_coord(segs[k].x, segs[k].y);
+        arr_end();
+        K64("nextGrowthMove", grow);
         obj_end();
     }
     obj_end();
@@ -2352,6 +2427,7 @@ put_level_document(void)
     struct exclusion_zone *z;
     light_source *ls;
     int i, count, next;
+    long wgrow;
     coord *slots;
     coordxy x, y;
     char b[64];
@@ -2366,8 +2442,9 @@ put_level_document(void)
     KS("partId", level_part);
     KS("levelId", level_part);
     key("identity"), put_level_address(&u.uz);
-    K64("lastActiveMove", svm.moves);
-    KI("regionAllocationCapacity", gm.max_regions);
+    K64("lastActiveMove", leaving ? level_moves : svm.moves);
+    /* a level in its file has as many region slots as regions */
+    KI("regionAllocationCapacity", leaving ? svn.n_regions : gm.max_regions);
     put_level_flags();
     key("arrival");
     obj_begin();
@@ -2448,6 +2525,12 @@ put_level_document(void)
         KS("actualText", e->engr_txt[actual_text]);
         KS("rememberedText", e->engr_txt[remembered_text]);
         KS("pristineText", e->engr_txt[pristine_text]);
+        /* wiping can leave leading erased characters behind the visible
+           text (wipe_engr_at), which a level save writes back */
+        if (e->engr_txt[actual_text] != engr_text_space(e))
+            KS("recoverableText", engr_text_space(e));
+        if (e->engr_txt[remembered_text] != engr_text_space(e) + e->engr_szeach)
+            KS("recoverableRememberedText", engr_text_space(e) + e->engr_szeach);
         KB("guardsObjects", e->guardobjects);
         KB("wipeproof", e->nowipeout);
         KB("read", e->eread);
@@ -2476,9 +2559,10 @@ put_level_document(void)
     key("lightSources");
     obj_begin();
     for (ls = gl.light_base; ls; ls = ls->next)
-        put_light_source(ls, FALSE);
+        if (!strcmp(light_part(ls), level_part))
+            put_light_source(ls, FALSE);
     obj_end();
-    key("worms"), obj_begin(), obj_end();
+    put_worms();
     key("cemetery");
     arr_begin();
     for (cem = svl.level.bonesinfo; cem; cem = cem->next) {
@@ -2565,9 +2649,15 @@ put_level_document(void)
     key("lightSources");
     arr_begin();
     for (ls = gl.light_base; ls; ls = ls->next)
-        put_light_id(ls);
+        if (!strcmp(light_part(ls), level_part))
+            put_light_id(ls);
     arr_end();
-    key("worms"), arr_begin(), arr_end();
+    key("worms");
+    arr_begin();
+    for (i = 1; i < MAX_NUM_WORMS; i++)
+        if (ext_worm_segments(i, (coord *) 0, 0, &wgrow) >= 0)
+            v_id("worm", i);
+    arr_end();
     obj_end();
 
     key("exclusions");
@@ -3004,11 +3094,12 @@ put_progress(void)
         obj_end();
     }
     obj_end();
+    /* by their place in the oracle file (rumors.c ext_oracle_index) */
     key("remainingOracles");
     arr_begin();
     if (svo.oracle_cnt && svo.oracle_loc)
         for (i = 0; i < (int) svo.oracle_cnt; i++)
-            v_str(ext_oracle_key(i));
+            v_str(ext_oracle_key(ext_oracle_index(i)));
     arr_end();
     KS("castleTune", svt.tune);
     key("immediateKiller");
@@ -3216,7 +3307,9 @@ put_command_context(void)
     KI("nextCharacterIndex", c->engraving.nextc
                                  ? (int) (c->engraving.nextc - c->engraving.text)
                                  : 0);
-    key("stylus"), v_objref(c->engraving.stylus);
+    /* a finger is no object (engrave.c's &hands_obj) */
+    key("stylus"), v_objref(c->engraving.stylus == &hands_obj
+                                ? (struct obj *) 0 : c->engraving.stylus);
     KS("type", engraving_types[c->engraving.type <= 6 ? c->engraving.type : 0][0]
                    ? engraving_types[c->engraving.type] : "none");
     KC("position", c->engraving.pos.x, c->engraving.pos.y);
@@ -3477,11 +3570,23 @@ level_name(int ledger)
 static void
 put_price_bounds(int otyp)
 {
-    KN("sellPriceMinimumSeen");
-    KN("sellPriceMaximumSeen");
-    KN("buyPriceMinimumSeen");
-    KN("buyPriceMaximumSeen");
-    (void) otyp;
+    struct objclass *oc = &objects[otyp];
+
+    /* C's unseen sentinel is a reversed pair (shk.c), written null */
+    if (oc->oc_sell_minseen > oc->oc_sell_maxseen) {
+        KN("sellPriceMinimumSeen");
+        KN("sellPriceMaximumSeen");
+    } else {
+        K64("sellPriceMinimumSeen", oc->oc_sell_minseen);
+        K64("sellPriceMaximumSeen", oc->oc_sell_maxseen);
+    }
+    if (oc->oc_buy_minseen > oc->oc_buy_maxseen) {
+        KN("buyPriceMinimumSeen");
+        KN("buyPriceMaximumSeen");
+    } else {
+        K64("buyPriceMinimumSeen", oc->oc_buy_minseen);
+        K64("buyPriceMaximumSeen", oc->oc_buy_maxseen);
+    }
 }
 
 static void
@@ -3570,15 +3675,13 @@ put_level_memory(mapseen *ms)
 }
 
 static const char *
-ext_oracle_key(int i)
+ext_oracle_key(int j)
 {
     static char b[32];
-    long off = (long) svo.oracle_loc[i];
 
-    (void) off;
-    if (i == 0)
+    if (j == 0)
         return "scornful oracle";
-    Sprintf(b, "oracle %d", i);
+    Sprintf(b, "oracle %d", j);
     return b;
 }
 
@@ -3636,7 +3739,7 @@ put_lock_attempt(void)
                    : x->picktyp == LOCK_PICK ? "lock pick" : "credit card");
     } else {
         KS("kind", "forcing");
-        KS("tool", x->picktyp ? "blade" : "blunt");
+        KS("force", x->picktyp ? "blade" : "blunt");
     }
     obj_end();
     key("box"), v_objref(x->box);
@@ -3652,6 +3755,32 @@ put_lock_attempt(void)
 
 /* ---- 4.1: the global document ------------------------------------------- */
 
+/* a light source's reference from the global part */
+static void
+put_light_ref(light_source *ls)
+{
+    char b[128], id[64];
+    const char *part = light_part(ls);
+
+    light_id(ls, id);
+    if (!strcmp(part, cur_part))
+        Sprintf(b, "#/entities/lightSources/%s", id);
+    else
+        Sprintf(b, "%s#/entities/lightSources/%s", part, id);
+    obj_begin();
+    key("$ref");
+    v_str(b);
+    obj_end();
+}
+
+/* a level other than the current one, kept as it was left */
+static boolean
+inactive_level(int l)
+{
+    return l != ledger_no(&u.uz) && (svl.level_info[l].flags & LFILE_EXISTS)
+           && stored[l].doc;
+}
+
 static void
 put_global_document(void)
 {
@@ -3659,6 +3788,7 @@ put_global_document(void)
     struct monst *m;
     timer_element *t;
     light_source *ls;
+    int l;
 
     cur_part = "global";
     obj_begin();
@@ -3696,13 +3826,25 @@ put_global_document(void)
     for (m = gm.migrating_mons; m; m = m->nmon)
         for (o = m->minvent; o; o = o->nobj)
             put_object_tree(o);
+    for (l = 1; l < MAXLINFO; l++)
+        if (inactive_level(l))
+            raw_list(stored[l].bills);
     obj_end();
+    /* 10.3: every timer, the live ones and then each other level's */
     key("timers");
     obj_begin();
     for (t = gt.timer_base; t; t = t->next)
         put_timer(t);
+    for (l = 1; l < MAXLINFO; l++)
+        if (inactive_level(l))
+            raw_list(stored[l].timers);
     obj_end();
-    key("lightSources"), obj_begin(), obj_end();
+    key("lightSources");
+    obj_begin();
+    for (ls = gl.light_base; ls; ls = ls->next)
+        if (!strcmp(light_part(ls), "global"))
+            put_light_source(ls, TRUE);
+    obj_end();
     obj_end();
     key("ordering");
     obj_begin();
@@ -3720,20 +3862,20 @@ put_global_document(void)
     arr_begin();
     for (o = gb.billobjs; o; o = o->nobj)
         v_id("object", o->o_id);
+    for (l = 1; l < MAXLINFO; l++)
+        if (inactive_level(l))
+            raw_list(stored[l].bill_ids);
     arr_end();
     key("followersInTransit"), arr_begin(), arr_end();
+    /* 10.2: the live light list, each by its own part, then each other
+       level's list */
     key("lightSources");
     arr_begin();
-    for (ls = gl.light_base; ls; ls = ls->next) {
-        char b[96], id[64];
-
-        light_id(ls, id);
-        Sprintf(b, "%s#/entities/lightSources/%s", level_part, id);
-        obj_begin();
-        key("$ref");
-        v_str(b);
-        obj_end();
-    }
+    for (ls = gl.light_base; ls; ls = ls->next)
+        put_light_ref(ls);
+    for (l = 1; l < MAXLINFO; l++)
+        if (inactive_level(l))
+            raw_list(stored[l].light_refs);
     arr_end();
     obj_end();
     key("scheduler");
@@ -3742,6 +3884,9 @@ put_global_document(void)
     arr_begin();
     for (t = gt.timer_base; t; t = t->next)
         v_id("timer", (long) t->tid);
+    for (l = 1; l < MAXLINFO; l++)
+        if (inactive_level(l))
+            raw_list(stored[l].timer_ids);
     arr_end();
     key("extensions"), obj_begin(), obj_end();
     obj_end();
@@ -3846,12 +3991,9 @@ put_presentation(void)
 /* ---- other levels: their documents as they were left ------------------- */
 
 /* A level's document is written when the hero leaves it (goto_level(),
-   before savelev()); its level file keeps it unchanged until he returns. */
-struct stored_level {
-    int ledger;
-    char *doc;          /* its LevelDocument JSON */
-    char *room_order;   /* its roomOrder array JSON */
-} stored[MAXLINFO];
+   before savelev()); its level file keeps it unchanged until he returns
+   (livesnap.h). */
+struct stored_level stored[MAXLINFO];
 
 static char *
 take_output(size_t from)
@@ -3876,26 +4018,87 @@ put_room_order(void)
     arr_end();
 }
 
-/* goto_level(): keep the level being left */
-void
-ext_livesnap_leave_level(void)
+extern boolean ext_timer_is_local(timer_element *);   /* timeout.c */
+
+/* Keep the level in memory (u.uz) as its file will have it: its document,
+   and the timers, light sources and bill objects savelev() takes into the
+   file, which the global part lists (with references into the level). */
+static void
+capture_level(long moves)
 {
     int l = ledger_no(&u.uz);
+    struct stored_level *sl = &stored[l];
+    timer_element *t;
+    light_source *ls;
+    struct obj *o;
     size_t start;
 
     if (l <= 0 || l >= MAXLINFO)
         return;
-    free(stored[l].doc), free(stored[l].room_order);
+    free(sl->doc), free(sl->room_order), free(sl->timers), free(sl->timer_ids);
+    free(sl->light_refs), free(sl->bills), free(sl->bill_ids);
     Sprintf(level_part, "level:%d", l);
-    cur_part = level_part;
+    leaving = TRUE, level_moves = moves;
     start = olen;
+    cur_part = level_part;
     jdepth = 0, need_comma[0] = 0, after_key = FALSE;
     put_level_document();
-    stored[l].doc = take_output(start);
+    sl->doc = take_output(start);
     need_comma[0] = 0;
     put_room_order();
-    stored[l].room_order = take_output(start);
-    stored[l].ledger = l;
+    sl->room_order = take_output(start);
+    cur_part = "global";
+    need_comma[0] = 0;
+    for (t = gt.timer_base; t; t = t->next)
+        if (ext_timer_is_local(t))
+            put_timer(t);
+    sl->timers = take_output(start);
+    need_comma[0] = 0;
+    for (t = gt.timer_base; t; t = t->next)
+        if (ext_timer_is_local(t))
+            v_id("timer", (long) t->tid);
+    sl->timer_ids = take_output(start);
+    need_comma[0] = 0;
+    for (ls = gl.light_base; ls; ls = ls->next)
+        if (!strcmp(light_part(ls), level_part))
+            put_light_ref(ls);
+    sl->light_refs = take_output(start);
+    need_comma[0] = 0;
+    for (o = gb.billobjs; o; o = o->nobj)
+        put_object_tree(o);
+    sl->bills = take_output(start);
+    need_comma[0] = 0;
+    for (o = gb.billobjs; o; o = o->nobj)
+        v_id("object", o->o_id);
+    sl->bill_ids = take_output(start);
+    sl->ledger = l;
+    leaving = FALSE;
+}
+
+/* livesnap-import.c: an imported level, as its file will have it */
+void
+ext_livesnap_capture_level(long moves)
+{
+    capture_level(moves);
+}
+
+/* goto_level(): keep the level being left */
+void
+ext_livesnap_leave_level(void)
+{
+    capture_level(svm.moves);
+}
+
+/* restore.c: a level of a save file, as it is written to its own file */
+void
+ext_livesnap_restored_level(xint8 ledger)
+{
+    d_level here = u.uz;
+
+    u.uz.dnum = ledger_to_dnum(ledger);
+    u.uz.dlevel = ledger_to_dlev(ledger);
+    capture_level(svo.omoves);
+    u.uz = here;
 }
 
 /* ---- the bundle --------------------------------------------------------- */
@@ -4073,11 +4276,6 @@ ext_plane_bubble_up(void)
     return FALSE;
 }
 
-static boolean
-ext_quest_text_loaded(void)
-{
-    return TRUE;
-}
 
 /* the text visible in the message window: its rows 0..cury from the
    screen, trailing blanks dropped, joined by newlines (FIELDS.md

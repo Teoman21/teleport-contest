@@ -1407,6 +1407,40 @@ diff --git a/src/potion.c b/src/potion.c
  
      is_hands = (obj == &hands_obj);
      shortestname = (is_hands || is_plural(obj) || pair_of(obj)) ? "them"
+diff --git a/src/questpgr.c b/src/questpgr.c
+--- a/src/questpgr.c
++++ b/src/questpgr.c
+@@ -28,7 +28,30 @@
+ staticfn boolean com_pager_core(const char *, const char *, boolean, char **);
+ 
+ static lua_State *questlua; /* cached interpreter for quest/cuss text */
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c, livesnap-import.c) */
++/* whether the quest text's Lua state is loaded (it draws its helper
++   library's shuffle once, when first loaded) */
++boolean
++ext_quest_text_loaded(void)
++{
++    return questlua != 0;
++}
+ 
++/* load it as com_pager_core() does (a resumed game whose record says so) */
++void
++ext_quest_text_load(void)
++{
++    nhl_sandbox_info sbi = { NHL_SB_SAFE, 1 * 1024 * 1024, 0, 1 * 1024 * 1024 };
++
++    if (questlua || !(questlua = nhl_init(&sbi)))
++        return;
++    if (!nhl_loadlua(questlua, QTEXT_FILE)) {
++        nhl_done(questlua);
++        questlua = NULL;
++    }
++}
++#endif
++
+ short
+ quest_info(int typ)
+ {
 diff --git a/src/read.c b/src/read.c
 --- a/src/read.c
 +++ b/src/read.c
@@ -1480,7 +1514,18 @@ diff --git a/src/restore.c b/src/restore.c
  #ifndef SFCTOOL
      /* must come after all mons & objs are restored */
      relink_timers(FALSE);
-@@ -976,6 +979,10 @@
+@@ -785,6 +788,10 @@
+     }
+     bufon(nhfp->fd);
+     nhfp->mode = WRITING | FREEING;
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap: the level as its file has it */
++    if (program_state.restoring == REST_LEVELS)
++        ext_livesnap_restored_level(ltmp);
++#endif
+     savelev(nhfp, ltmp);
+     close_nhfile(nhfp);
+     return 2;
+@@ -976,6 +983,10 @@
      u.usteed_mid = u.ustuck_mid = 0;
      program_state.beyond_savefile_load = 1;
  
@@ -1574,6 +1619,79 @@ diff --git a/src/role.c b/src/role.c
              pick4u = lowc(pick4u);
              if (pick4u == '\033' || pick4u == 'q') /* handle [q] */
                  goto setup_done;
+diff --git a/src/rumors.c b/src/rumors.c
+--- a/src/rumors.c
++++ b/src/rumors.c
+@@ -593,8 +593,69 @@
+         }
+     }
+     return;
++}
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c, livesnap-import.c) */
++/* The oracle file's entries in their original order, from its header as
++   init_oracles() reads it: a record names each by that order (0 is the
++   scornful one). */
++staticfn int
++ext_oracle_offsets(unsigned long *offs, int max)
++{
++    dlb *fp = dlb_fopen(ORACLEFILE, "r");
++    char line[BUFSZ];
++    int cnt = 0, i;
++
++    if (!fp)
++        return 0;
++    (void) dlb_fgets(line, sizeof line, fp);
++    (void) dlb_fgets(line, sizeof line, fp);
++    if (sscanf(line, "%5d\n", &cnt) != 1 || cnt < 0)
++        cnt = 0;
++    if (cnt > max)
++        cnt = max;
++    for (i = 0; i < cnt; i++) {
++        (void) dlb_fgets(line, sizeof line, fp);
++        (void) sscanf(line, "%5lx\n", &offs[i]);
++    }
++    (void) dlb_fclose(fp);
++    return cnt;
+ }
+ 
++/* the original index of the i-th oracle still to be told, or -1 */
++int
++ext_oracle_index(int i)
++{
++    unsigned long offs[64];
++    int n = ext_oracle_offsets(offs, SIZE(offs)), j;
++
++    if (i < 0 || (unsigned) i >= svo.oracle_cnt || !svo.oracle_loc)
++        return -1;
++    for (j = 0; j < n; j++)
++        if (offs[j] == svo.oracle_loc[i])
++            return j;
++    return -1;
++}
++
++/* a resumed game's oracles still to be told, by original index */
++void
++ext_set_oracles(const int *idx, int n)
++{
++    unsigned long offs[64];
++    int have = ext_oracle_offsets(offs, SIZE(offs)), i;
++
++    free(svo.oracle_loc), svo.oracle_loc = 0;
++    svo.oracle_cnt = 0, go.oracle_flg = 0;
++    if (n <= 0)
++        return;
++    svo.oracle_loc = (unsigned long *) alloc((unsigned) n * sizeof (long));
++    for (i = 0; i < n; i++)
++        svo.oracle_loc[i] = (idx[i] >= 0 && idx[i] < have) ? offs[idx[i]] : 0;
++    svo.oracle_cnt = (unsigned) n;
++    go.oracle_flg = 1;
++}
++#endif
++
+ void
+ save_oracles(NHFILE *nhfp)
+ {
 diff --git a/src/save.c b/src/save.c
 --- a/src/save.c
 +++ b/src/save.c
@@ -1664,6 +1782,25 @@ diff --git a/src/sp_lev.c b/src/sp_lev.c
  
      nhl_push_obj(L, otmp);
  
+diff --git a/src/timeout.c b/src/timeout.c
+--- a/src/timeout.c
++++ b/src/timeout.c
+@@ -2662,6 +2662,15 @@
+  *      + timeouts that are level-specific (e.g. storms)
+  *      + timeouts that stay with the level (obj & monst)
+  */
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c) */
++/* whether savelev() takes this timer into the level's file */
++boolean
++ext_timer_is_local(timer_element *timer)
++{
++    return timer_is_local(timer);
++}
++#endif
++
+ void
+ save_timers(NHFILE *nhfp, int range)
+ {
 diff --git a/src/track.c b/src/track.c
 --- a/src/track.c
 +++ b/src/track.c
@@ -1742,6 +1879,60 @@ diff --git a/src/version.c b/src/version.c
  
      if (use_dlb) {
          f = dlb_fopen(OPTIONS_USED, "r");
+diff --git a/src/worm.c b/src/worm.c
+--- a/src/worm.c
++++ b/src/worm.c
+@@ -633,7 +633,50 @@
+     /* head segment is co-located with worm itself so not placed on the map */
+     curr->wx = worm->mx, curr->wy = worm->my;
+ }
++
++#ifdef __EMSCRIPTEN__ /* Phase II Livesnap (wasm/livesnap.c, livesnap-import.c) */
++/* Worm wnum's segments from the tail to the head helper, as save_worm()
++   writes them, and its next growth move; -1 when it has no tail. */
++int
++ext_worm_segments(int wnum, coord *segs, int max, long *growtime)
++{
++    struct wseg *s;
++    int n = 0;
+ 
++    if (wnum <= 0 || wnum >= MAX_NUM_WORMS || !wtails[wnum])
++        return -1;
++    for (s = wtails[wnum]; s && n < max; s = s->nseg)
++        segs[n].x = s->wx, segs[n++].y = s->wy;
++    *growtime = wgrowtime[wnum];
++    return n;
++}
++
++/* A resumed level's worm: its segments made as rest_worm() makes them and
++   put on the map as place_wsegs() puts them. */
++void
++ext_set_worm(struct monst *worm, const coord *segs, int n, long growtime)
++{
++    int wnum = worm->wormno, i;
++    struct wseg *curr = 0, *seg;
++
++    if (wnum <= 0 || wnum >= MAX_NUM_WORMS || n <= 0)
++        return;
++    for (i = 0; i < n; i++) {
++        seg = newseg();
++        seg->nseg = 0;
++        seg->wx = segs[i].x, seg->wy = segs[i].y;
++        if (curr)
++            curr->nseg = seg;
++        else
++            wtails[wnum] = seg;
++        curr = seg;
++    }
++    wheads[wnum] = curr;
++    wgrowtime[wnum] = growtime;
++    place_wsegs(worm, (struct monst *) 0);
++}
++#endif
++
+ /* called from mon_sanity_check(mon.c) */
+ void
+ sanity_check_worm(struct monst *worm)
 diff --git a/src/zap.c b/src/zap.c
 --- a/src/zap.c
 +++ b/src/zap.c

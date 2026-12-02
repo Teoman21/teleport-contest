@@ -81,6 +81,7 @@ extern void ext_monster_after(struct monst *);
 extern void ext_save(NHFILE *), ext_restore(NHFILE *);
 extern void ext_restore_reflections(void);
 extern void ext_livesnap_leave_level(void); /* livesnap.c */
+extern void ext_livesnap_restored_level(xint8);
 /* Livesnap import (livesnap-import.c) and resuming (allmain.c) */
 extern boolean ext_livesnap_import_begin(void), ext_livesnap_pending(void);
 extern void ext_livesnap_import(void);
