@@ -815,6 +815,29 @@ diff --git a/src/dothrow.c b/src/dothrow.c
          if (is_waterwall(x, y) || !(Levitation || Flying || Wwalking)) {
              /* couldn't move while hurtling; allow movement now so that
                 drown() will give a chance to crawl out of pool and survive */
+@@ -2254,6 +2258,11 @@
+                     chopper = is_axe(obj);
+ 
+             /* attack hits mon */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++            if (hmode == HMON_APPLIED
++                && ext_hook_attack_monster(mon, "projectile") == EXT_FALSE)
++                return 0;
++#endif
+             if (hmode == HMON_APPLIED) { /* ranged hit with wielded polearm */
+                 /* hmon()'s caller is expected to do this; however, hmon()
+                    delivers the "hit with wielded weapon for first time"
+@@ -2319,6 +2328,10 @@
+ 
+     } else if (obj->oclass == POTION_CLASS
+                && (guaranteed_hit || ACURR(A_DEX) > rnd(25))) {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++        if (ext_hook_attack_monster(mon, "projectile") == EXT_FALSE)
++            return 0; /* it flies on, as a miss */
++#endif
+         potionhit(mon, obj, POTHIT_HERO_THROW);
+         return 1;
+ 
 diff --git a/src/dungeon.c b/src/dungeon.c
 --- a/src/dungeon.c
 +++ b/src/dungeon.c
@@ -957,6 +980,46 @@ diff --git a/src/end.c b/src/end.c
  
  #ifdef NOMUX_CAPTURE
      /* Issue #460: capture the final post-topten screen state once,
+diff --git a/src/explode.c b/src/explode.c
+--- a/src/explode.c
++++ b/src/explode.c
+@@ -473,6 +473,9 @@
+         for (i = 0; i < 3; i++) {
+             for (j = 0; j < 3; j++) {
+                 int itemdmg = 0;
++#ifdef __EMSCRIPTEN__
++                struct monst *evader; /* a monster the blast misses */
++#endif
+ 
+                 if (explmask[i][j] == EXPL_SKIP)
+                     continue;
+@@ -491,6 +494,15 @@
+                     continue;
+                 }
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++                /* a module monster here may evade the blast; the floor
++                   and everyone else are still hit */
++                mtmp = m_at(xx, yy);
++                if (!mtmp && u_at(xx, yy))
++                    mtmp = u.usteed;
++                evader = (mtmp && ext_hook_attack_monster(mtmp, "magic:blast")
++                                      == EXT_FALSE) ? mtmp : 0;
++#endif
+                 /* Affect the floor unless the player caused the explosion
+                  * from inside their engulfer. */
+                 if (!(u.uswallow && !svc.context.mon_moving))
+@@ -503,6 +515,10 @@
+                     mtmp = u.usteed;
+                 if (!mtmp)
+                     continue;
++#ifdef __EMSCRIPTEN__
++                if (mtmp == evader)
++                    continue;
++#endif
+                 if (do_hallu) {
+                     int tryct = 0;
+ 
 diff --git a/src/files.c b/src/files.c
 --- a/src/files.c
 +++ b/src/files.c
@@ -1539,7 +1602,18 @@ diff --git a/src/mkmaze.c b/src/mkmaze.c
 diff --git a/src/mon.c b/src/mon.c
 --- a/src/mon.c
 +++ b/src/mon.c
-@@ -2008,6 +2008,10 @@
+@@ -1560,6 +1560,10 @@
+            dropped again */
+         if (is_mines_prize(otmp) || is_soko_prize(otmp))
+             continue;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++        if (ext_fixed(otmp))
++            continue; /* a module fixture */
++#endif
+ 
+         /* touch sensitive items */
+         if (otmp->otyp == CORPSE && is_rider(&mons[otmp->corpsenm])) {
+@@ -2008,6 +2012,10 @@
  
      if (notake(mdat))
          return 0; /* can't carry anything */
@@ -1550,23 +1624,22 @@ diff --git a/src/mon.c b/src/mon.c
  
      if (!can_touch_safely(mtmp, otmp))
          return 0;
-@@ -2893,7 +2897,15 @@
-                       mon_nam(mtmp));
+@@ -2894,6 +2902,14 @@
              mtmp->mhp = 0;
          }
-+    }
+     }
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +    else if (ext_hook_monster_lifesave(mtmp) == EXT_TRUE) {
 +        mtmp->mcanmove = 1;
 +        mtmp->mfrozen = 0;
 +        set_mon_min_mhpmax(mtmp, 10);
 +        mtmp->mhp = mtmp->mhpmax;
-     }
++    }
 +#endif
  }
  
  /* when a shape-shifted vampire is killed, it reverts to base form instead
-@@ -3427,6 +3439,9 @@
+@@ -3427,6 +3443,9 @@
          if (rxt)
              pline("May %s %s in peace.", noit_mon_nam(mdef), rxt);
      }
@@ -1576,7 +1649,7 @@ diff --git a/src/mon.c b/src/mon.c
      return;
  }
  
-@@ -3738,6 +3753,9 @@
+@@ -3738,6 +3757,9 @@
  
      /* malign was already adjusted for u.ualign.type and randomization */
      adjalign(mtmp->malign);
@@ -1586,7 +1659,7 @@ diff --git a/src/mon.c b/src/mon.c
  
  #if 0  /* HARDFOUGHT-only at present */
  #ifdef LIVELOG
-@@ -3892,7 +3910,12 @@
+@@ -3892,7 +3914,12 @@
  void
  elemental_clog(struct monst *mon)
  {
@@ -1760,7 +1833,25 @@ diff --git a/src/monst.c b/src/monst.c
 diff --git a/src/mthrowu.c b/src/mthrowu.c
 --- a/src/mthrowu.c
 +++ b/src/mthrowu.c
-@@ -880,7 +880,12 @@
+@@ -337,6 +337,17 @@
+     if (vis)
+         observe_object(otmp);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    /* a module monster may evade the missile: it drops there, or flies
++       on if it has range left */
++    if (ext_hook_attack_monster(mtmp, "projectile") == EXT_FALSE) {
++        if (!range) {
++            (void) drop_throw(otmp, 0, mtmp->mx, mtmp->my);
++            return 1;
++        }
++        return 0;
++    }
++#endif
+     tmp = 5 + find_mac(mtmp) + omon_adj(mtmp, otmp, FALSE);
+     /* High level monsters will be more likely to hit */
+     /* This check applies only if this monster is the target
+@@ -880,7 +891,12 @@
          y = magr->my;
          if (!impaired && rn2(100)) {
              /* FIXME: this should be moved to struct g (gd these days) */
@@ -1773,6 +1864,20 @@ diff --git a/src/mthrowu.c b/src/mthrowu.c
  
              if (!do_not_annoy || (svm.moves - do_not_annoy) > 500L) {
                  pline("%s to %s %s!", Tobjnam(otmp, "return"),
+diff --git a/src/muse.c b/src/muse.c
+--- a/src/muse.c
++++ b/src/muse.c
+@@ -1600,6 +1600,10 @@
+     boolean reveal_invis = FALSE, learnit = FALSE,
+             hits_you = (mtmp == &gy.youmonst);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++    if (!hits_you && ext_hook_attack_monster(mtmp, "magic:wand") == EXT_FALSE)
++        return 0;
++#endif
+     if (!hits_you && otmp->otyp != WAN_UNDEAD_TURNING) {
+         mtmp->msleeping = 0;
+         if (mtmp->m_ap_type)
 diff --git a/src/nhlua.c b/src/nhlua.c
 --- a/src/nhlua.c
 +++ b/src/nhlua.c
@@ -2025,22 +2130,31 @@ diff --git a/src/pager.c b/src/pager.c
 diff --git a/src/pickup.c b/src/pickup.c
 --- a/src/pickup.c
 +++ b/src/pickup.c
-@@ -1720,8 +1720,14 @@
-     if (obj->otyp == BOULDER && Sokoban) {
-         You("cannot get your %s around this %s.", body_part(HAND),
+@@ -945,6 +945,10 @@
+     /* or if it's in use, such as a bag of holding blowing up */
+     if (otmp->in_use)
+         return FALSE;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_fixed(otmp))
++        return FALSE; /* a module fixture */
++#endif
+ 
+     /* pickup_thrown/pickup_stolen/nopick_dropped override pickup_types and
+        exceptions */
+@@ -1722,6 +1726,12 @@
              xname(obj));
-+        return -1;
-+    }
+         return -1;
+     }
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
 +    if (ext_fixed(obj)) { /* a module fixture */
 +        pline("%s", ext_fixed(obj));
-         return -1;
-     }
++        return -1;
++    }
 +#endif
      /* override weight consideration for loadstone picked up by anybody
         and for boulder picked up by hero poly'd into a giant; override
         availability of open inventory slot iff not already carrying one */
-@@ -1888,6 +1894,9 @@
+@@ -1888,6 +1898,9 @@
      if (uwep && uwep == obj)
          gm.mrg_to_wielded = TRUE;
      pickup_prinv(obj, count, "lifting");
@@ -2050,7 +2164,7 @@ diff --git a/src/pickup.c b/src/pickup.c
      if (obj->ghostly)
          fix_ghostly_obj(obj);
      gm.mrg_to_wielded = FALSE;
-@@ -2623,7 +2632,14 @@
+@@ -2623,7 +2636,14 @@
          return -1;
  
      /* boxes, boulders, and big statues can't fit into any container */
@@ -2066,7 +2180,7 @@ diff --git a/src/pickup.c b/src/pickup.c
          || (obj->otyp == STATUE && bigmonst(&mons[obj->corpsenm]))) {
          /* consumes multiple obufs but not enough to overwrite the result */
          Strcpy(buf, the(xname(obj)));
-@@ -3237,6 +3253,10 @@
+@@ -3237,6 +3257,10 @@
          gc.current_container = 0; /* avoid hanging on to stale pointer */
      else
          ga.abort_looting = TRUE;
@@ -2077,7 +2191,18 @@ diff --git a/src/pickup.c b/src/pickup.c
      return used;
  }
  
-@@ -4116,6 +4136,10 @@
+@@ -3873,6 +3897,10 @@
+ 
+     if (srcheld || dstheld)
+         update_inventory();
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    if (ext_module_object(box))
++        (void) ext_hook_object_used(box, "loot");
++#endif
+ }
+ 
+ #if 0
+@@ -4116,6 +4144,10 @@
      } else if (!allowempty && !Has_contents(box)) {
          box->cknown = 1;
          pline("%s is empty.", upstart(thesimpleoname(box)));
@@ -2193,6 +2318,47 @@ diff --git a/src/read.c b/src/read.c
      if (scroll->oclass == SPBOOK_CLASS) {
          return study_book(scroll) ? ECMD_TIME : ECMD_OK;
      }
+@@ -1047,6 +1065,11 @@
+     int was_tame = mtmp->mtame;
+     unsigned was_peaceful = mtmp->mpeaceful;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++    if (sobj->otyp == SPE_CHARM_MONSTER
++        && ext_hook_attack_monster(mtmp, "magic:charm") == EXT_FALSE)
++        return 0;
++#endif
+     if (sobj->cursed) {
+         setmangry(mtmp, FALSE);
+         if (was_peaceful && !mtmp->mpeaceful)
+@@ -1465,6 +1488,11 @@
+         if (DEADMONSTER(mtmp))
+             continue;
+         if (cansee(mtmp->mx, mtmp->my)) {
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++            if (otyp == SPE_CAUSE_FEAR
++                && ext_hook_attack_monster(mtmp, "magic:fear") == EXT_FALSE)
++                continue;
++#endif
+             if (confused || scursed) {
+                 mtmp->mflee = mtmp->mfrozen = mtmp->msleeping = 0;
+                 mtmp->mcanmove = 1;
+@@ -2199,6 +2227,16 @@
+ 
+     if (objects[otyp].oc_magic)
+         exercise(A_WIS, TRUE);                       /* just for trying */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (wasm/ext.c) */
++    /* a module scroll's effect is its module's; doread() uses it up */
++    if (sobj->oclass == SCROLL_CLASS && ext_module_object(sobj)) {
++        int r = ext_hook_object_used(sobj, "read");
++
++        if (r != EXT_TRUE && r != EXT_USED_UP)
++            pline("You have a strange feeling for a moment, then it passes.");
++        return 0;
++    }
++#endif
+ 
+     switch (otyp) {
+ #ifdef MAIL_STRUCTURES
 diff --git a/src/region.c b/src/region.c
 --- a/src/region.c
 +++ b/src/region.c
@@ -2510,6 +2676,21 @@ diff --git a/src/sp_lev.c b/src/sp_lev.c
  
      nhl_push_obj(L, otmp);
  
+diff --git a/src/spell.c b/src/spell.c
+--- a/src/spell.c
++++ b/src/spell.c
+@@ -1044,6 +1044,11 @@
+             /* damage any monster that was hit */
+             struct monst *mon = m_at(zap.x, zap.y);
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: a module monster may evade */
++            if (mon && ext_hook_attack_monster(mon, "magic:lightning")
++                           == EXT_FALSE)
++                mon = 0;
++#endif
+             if (mon) {
+                 struct obj *unused = 0; /* AD_ELEC can't destroy armor */
+                 int dmg;
 diff --git a/src/timeout.c b/src/timeout.c
 --- a/src/timeout.c
 +++ b/src/timeout.c
