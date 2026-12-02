@@ -130,6 +130,15 @@ diff --git a/include/unixconf.h b/include/unixconf.h
  
  #ifndef NOSHELL
  #define SHELL /* do not delete the '!' command */
+@@ -433,7 +439,7 @@
+ # define DEV_RANDOM "/dev/urandom"
+ #else
+ # if defined(BSD) || defined(MACOS)
+-#  define DEV_RANDOM "/dev/random"
++#  define DEV_RANDOM "/dev/urandom"
+ # endif
+ #endif
+ 
 diff --git a/src/allmain.c b/src/allmain.c
 --- a/src/allmain.c
 +++ b/src/allmain.c
@@ -1458,6 +1467,30 @@ diff --git a/src/region.c b/src/region.c
  /* for checking troubles during prayer; is hero at risk? */
  boolean
  region_danger(void)
+diff --git a/src/restore.c b/src/restore.c
+--- a/src/restore.c
++++ b/src/restore.c
+@@ -740,6 +740,9 @@
+     restore_msghistory(nhfp);
+     restore_gamelog(nhfp);
+     restore_luadata(nhfp);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: load the save's modules */
++    ext_restore(nhfp);
++#endif
+ #ifndef SFCTOOL
+     /* must come after all mons & objs are restored */
+     relink_timers(FALSE);
+@@ -976,6 +979,10 @@
+     u.usteed_mid = u.ustuck_mid = 0;
+     program_state.beyond_savefile_load = 1;
+ 
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (API.md level.reflectionState) */
++    if (ext_loaded)
++        ext_restore_reflections();
++#endif
+     docrt();
+     clear_nhwindow(WIN_MESSAGE);
+ 
 diff --git a/src/rnd.c b/src/rnd.c
 --- a/src/rnd.c
 +++ b/src/rnd.c
@@ -1541,6 +1574,19 @@ diff --git a/src/role.c b/src/role.c
              pick4u = lowc(pick4u);
              if (pick4u == '\033' || pick4u == 'q') /* handle [q] */
                  goto setup_done;
+diff --git a/src/save.c b/src/save.c
+--- a/src/save.c
++++ b/src/save.c
+@@ -361,6 +361,9 @@
+     save_msghistory(nhfp);
+     save_gamelog(nhfp);
+     save_luadata(nhfp);
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: modules, state, descriptions */
++    ext_save(nhfp);
++#endif
+     if (nhfp->structlevel)
+         bflush(nhfp->fd);
+     program_state.saving--;
 diff --git a/src/shk.c b/src/shk.c
 --- a/src/shk.c
 +++ b/src/shk.c

@@ -78,6 +78,8 @@ extern const char *ext_magic_kind(int);
 extern boolean ext_ray_refused(struct monst *, int);
 extern int ext_monster_before(struct monst *);
 extern void ext_monster_after(struct monst *);
+extern void ext_save(NHFILE *), ext_restore(NHFILE *);
+extern void ext_restore_reflections(void);
 extern void ext_livesnap_leave_level(void); /* livesnap.c */
 /* Livesnap import (livesnap-import.c) and resuming (allmain.c) */
 extern boolean ext_livesnap_import_begin(void), ext_livesnap_pending(void);
