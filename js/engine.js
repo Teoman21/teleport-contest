@@ -1,7 +1,7 @@
 // engine.js — run the compiled NetHack one key at a time.
 //
-// js/nethack-c.js is the reference NetHack C (with the contest's recorder
-// patches) compiled to plain JavaScript by wasm/build.sh, with Asyncify:
+// wasm2js/nethack-c.js is the reference NetHack C (with the contest's recorder
+// patches) compiled to plain JavaScript by c/build.sh, with Asyncify:
 // whenever the game reads a key it pauses, and resumes when it is handed
 // one.  NethackEngine starts that game in the environment the C recorder
 // gives it (scripts/record-session.mjs) and turns what happens between two
@@ -19,7 +19,7 @@
 // The phase2-adapter.mjs entry point and the browser page (js/play.js)
 // both drive the game through this class.
 
-import createNetHack from './nethack-c.js';
+import createNetHack from '../wasm2js/nethack-c.js';
 import { decodeFrame } from './screen.js';
 import { ExtensionHost } from './extensions.js';
 
@@ -222,7 +222,7 @@ export class NethackEngine {
             NETHACK_NO_DELAY: '1',
             NETHACK_SEED: String(c.seed ?? 0),
             NETHACK_FIXED_DATETIME: c.datetime || DEFAULT_DATETIME,
-            NETHACK_TZOFFSET: String(c.tzOffset ?? 0),   // read by wasm/jsglue.c
+            NETHACK_TZOFFSET: String(c.tzOffset ?? 0),   // read by c/jsglue.c
             NETHACK_RNGLOG: RNGLOG,
             NOMUX_MARKERS: '1',
             NETHACK_RAW_KEYS: '1',
@@ -323,7 +323,7 @@ export class NethackEngine {
         FS.mkdirTree(`${HACKDIR}/save`);
         FS.writeFile(`${this.homeDir()}/.nethackrc`, this.nethackrc);
         restoreFiles(FS, this.storage);
-        // wasm/livesnap-import.c reads the record in place of a save file
+        // c/livesnap-import.c reads the record in place of a save file
         if (this.livesnap) FS.writeFile(`${HACKDIR}/livesnap-import.json`, JSON.stringify(this.livesnap));
         try {
             this.M.callMain(['-d', HACKDIR, '-u', playerName(this.nethackrc)]);

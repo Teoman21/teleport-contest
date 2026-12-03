@@ -4,7 +4,7 @@
   "description": "The Teleport Coding Challenge — Port NetHack C to JavaScript",
   "type": "module",
   "scripts": {
-    "build": "bash wasm/build.sh",
+    "build": "bash c/build.sh",
     "example": "node phase2/run-example.mjs",
     "local-score": "node scripts/phase2-local-score.mjs",
     "play": "echo 'Run python3 -m http.server 8000 and open http://localhost:8000/'"
@@ -14,17 +14,18 @@
   },
   "phase2": {
     "sources": [
+      "c/build.sh",
+      "c/ext.c",
+      "c/ext.h",
+      "c/gen-livesnap-tables.mjs",
+      "c/jsglue.c",
+      "c/livesnap-import.c",
+      "c/livesnap-tables.h",
+      "c/livesnap.c",
+      "c/livesnap.h",
+      "c/patches/009-javascript-port.patch",
       "js",
-      "wasm/build.sh",
-      "wasm/ext.c",
-      "wasm/ext.h",
-      "wasm/gen-livesnap-tables.mjs",
-      "wasm/jsglue.c",
-      "wasm/livesnap-import.c",
-      "wasm/livesnap-tables.h",
-      "wasm/livesnap.c",
-      "wasm/livesnap.h",
-      "wasm/patches/009-javascript-port.patch"
+      "wasm2js"
     ]
   }
 }

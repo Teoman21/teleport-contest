@@ -13,13 +13,13 @@
 //   - builds the `api` each module sees, and runs its listeners when the
 //     game reports an event.
 //
-// The game side is wasm/ext.c, compiled into js/nethack-c.js: it calls in
+// The game side is c/ext.c, compiled into wasm2js/nethack-c.js: it calls in
 // through Module.nhExt (this object) and is called through its exported
 // ext_* functions.  Module code runs while the game waits inside a hook, and
 // may itself make the game read keys (a --More--, api.yn), so operations
 // that can do that go through call(), which lets the game pause inside them.
 //
-// How the pieces fit (the C side's sections are numbered in wasm/ext.c):
+// How the pieces fit (the C side's sections are numbered in c/ext.c):
 //
 //   Selection.  The listing comes from module.json alone.  The `mods`
 //   option (taken out of the rc by js/engine.js, as the C does not know it)
@@ -89,7 +89,7 @@ const RUN_ALL = ['hero_bump', 'pickup', 'monster_killed', 'level_leave', 'level_
     'end_turn'];
 const EVENTS = new Set([...STOP_AT_FALSE, ...STOP_AT_TRUE, ...STOP_AT_TEXT, ...RUN_ALL]);
 
-// Hook answers, as wasm/ext.h numbers them.
+// Hook answers, as c/ext.h numbers them.
 const PASS = 0, TRUE = 1, FALSE = 2, HANDLED = 3, USED_UP = 4, TEXT = 5;
 
 // Names a module may use for monster fields, and NetHack's numbers for them.
@@ -367,7 +367,7 @@ export class ExtensionHost {
         this.M = M;
     }
 
-    // ── Called by the game (wasm/ext.c) ──
+    // ── Called by the game (c/ext.c) ──
 
     count() {
         return this.modules.length;
@@ -653,7 +653,7 @@ export class ExtensionHost {
         }
     }
 
-    // ── Module state (api.state), kept in game memory by wasm/ext.c ──
+    // ── Module state (api.state), kept in game memory by c/ext.c ──
 
     readState(index) {
         return JSON.parse(this.M.UTF8ToString(this.M._ext_state_get(index)));

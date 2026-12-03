@@ -1,7 +1,7 @@
 /* livesnap-import.c — resume a game from a Livesnap record
  * (phase2/state/FIELDS.md).
  *
- * The mirror of wasm/livesnap.c: each read_* function here takes back what
+ * The mirror of c/livesnap.c: each read_* function here takes back what
  * the put_* function of the same name there writes.  A resumed game starts
  * like a restored one (sys/unix/unixmain.c): instead of reading a save
  * file, ext_livesnap_import() rebuilds NetHack's structures from the

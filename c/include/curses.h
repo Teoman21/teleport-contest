@@ -1,4 +1,4 @@
-/* curses.h — minimal stand-in for the JavaScript build (wasm/build.sh).
+/* curses.h — minimal stand-in for the JavaScript build (c/build.sh).
  * win/tty/termcap.c includes <curses.h> only for the COLOR_* numbers and
  * the tparm() declaration; the values are ncurses' (RGB order). */
 #ifndef NH_JS_CURSES_H

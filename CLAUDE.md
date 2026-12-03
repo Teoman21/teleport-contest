@@ -20,7 +20,7 @@ contract.
   (`-Oz`, one build); keep our own JS lean and readable.
 - Diff Readability is an LLM answering questions about the `"sources"`
   diff (comments stripped). So `"sources"` lists the C behind the engine
-  too (`wasm/*.c`, `*.h`, the port patch, build.sh): without it the
+  too (`c/*.c`, `*.h`, the port patch, build.sh): without it the
   readers see only the compiled file. Keep that C plain and its names
   telling.
 - `node phase2/score-diff.mjs 552da2833656157b233e8243a325ae86def01457`
@@ -30,13 +30,13 @@ contract.
 The game is the reference C, compiled to plain JavaScript
 (`docs/METHOD.md` has the Phase I story):
 
-- `wasm/build.sh`: the Phase II reference NetHack (`f08b2abe`, with its own
+- `c/build.sh`: the Phase II reference NetHack (`f08b2abe`, with its own
   Lua 5.5 in `nhlua/lua`), the recorder patches (`nethack-c/patches/`
-  001–010) and our port patch (`wasm/patches/009-javascript-port.patch`),
+  001–010) and our port patch (`c/patches/009-javascript-port.patch`),
   compiled by emcc → wasm2js with Asyncify into **one** file,
-  `js/nethack-c.js`. No WebAssembly at run time. Reproducible: the build
+  `wasm2js/nethack-c.js`. No WebAssembly at run time. Reproducible: the build
   clock is pinned (`SOURCE_DATE_EPOCH`).
-- `wasm/jsglue.c`: key reads (async), screen frames to JS (with the turn and
+- `c/jsglue.c`: key reads (async), screen frames to JS (with the turn and
   the command-boundary flag that `parse()` in cmd.c sets), the
   xterm-256color termcap table, `localtime`/`mktime` (fixed-offset zone
   from `NETHACK_TZOFFSET`, else America/New_York), macOS stubs.
@@ -54,17 +54,17 @@ The game is the reference C, compiled to plain JavaScript
   at `sbrk(0)`. Key rules (^Z / ^Y, counts, `#undo N`, cancel, conduct) are
   in `UndoSession`; the C hands each finished `#` line to it
   (`js_ext_cmd`, getline.c) and prints the undo conduct (insight.c).
-- Livesnap (phase2/state/FIELDS.md): `wasm/livesnap.c` writes the record's
+- Livesnap (phase2/state/FIELDS.md): `c/livesnap.c` writes the record's
   bundle from the C structures (the current level live, other levels as
-  they were left, kept by goto_level); `wasm/livesnap-import.c` rebuilds a
+  they were left, kept by goto_level); `c/livesnap-import.c` rebuilds a
   game from one in place of a save file (unixmain.c), then resumes at the
   command boundary (allmain.c `ext_moveloop_resumed`). Ruleset keys:
-  `wasm/livesnap-tables.{h,c}` from `node wasm/gen-livesnap-tables.mjs`.
+  `c/livesnap-tables.{h,c}` from `node c/gen-livesnap-tables.mjs`.
   `js/livesnap.js`: the session envelope, the module extension, schema
   defaults filled in before import, and the config check that refuses a
   record. Function statics a record carries are kept at file scope in the
   JS build (`#define x ext_x` at each site).
-- `wasm/ext.c` + `js/extensions.js`: the JavaScript extension host
+- `c/ext.c` + `js/extensions.js`: the JavaScript extension host
   (phase2/extensions/API.md; Quendor). Module types are appended after
   NUMMONS / NUM_OBJECTS (`EXT_NMONS`, `EXT_NOBJS`; room for
   `EXT_MAX_MONS`/`EXT_MAX_OBJS` in config.h), so any C loop that stops
@@ -99,9 +99,9 @@ The game is the reference C, compiled to plain JavaScript
   (`bash nethack-c/build-recorder.sh`). Env: `NETHACK_UPSTREAM`,
   `NETHACK_DATADIR`, `NETHACK_PATCHES` (until the kit merge brings
   patches 007–010 into `nethack-c/patches/`).
-- `bash wasm/build.sh` (≈30 s); `bash wasm/build.sh link` relinks only.
-- To change C: `bash wasm/build.sh prepare`, edit files under
-  `.cache/jsbuild/tree/`, then `bash wasm/regen-port-patch.sh <paths>`.
+- `bash c/build.sh` (≈30 s); `bash c/build.sh link` relinks only.
+- To change C: `bash c/build.sh prepare`, edit files under
+  `.cache/jsbuild/tree/`, then `bash c/regen-port-patch.sh <paths>`.
   Mark JS-build changes with `#ifdef __EMSCRIPTEN__` and a comment.
 
 ## The work loop
@@ -137,9 +137,9 @@ The game is the reference C, compiled to plain JavaScript
 - `OPTIONS=mods:...` is a host option (extensions) the C does not know: the
   engine takes it out of the rc, keeping the line count.
 - The recorder's sysconf sets `GREPPATH=/usr/bin/grep`, which the game
-  checks exists; our file system has none, so `wasm/sysconf` leaves it out.
+  checks exists; our file system has none, so `c/sysconf` leaves it out.
 - The Phase II reference build is a Linux one: `#version` names
-  /dev/urandom as the seed source (phase2/example). `wasm/build.sh` and
+  /dev/urandom as the seed source (phase2/example). `c/build.sh` and
   `nethack-c/build-recorder.sh` both set DEV_RANDOM so (macOS picks
   /dev/random); the local sessions were re-recorded with it.
 - Phase II recordings include upstream's `nomux_reset_raw_mode()` (Phase I's

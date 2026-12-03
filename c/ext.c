@@ -3283,7 +3283,7 @@ ext_restore(NHFILE *nhfp)
     }
 }
 
-/* ---- 22. Livesnap (wasm/livesnap.c) ------------------------------------- */
+/* ---- 22. Livesnap (c/livesnap.c) ------------------------------------- */
 
 /* "mod:<id>" for a module type, or null for a native one */
 const char *

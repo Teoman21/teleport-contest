@@ -12,17 +12,17 @@
 // undo and redo (js/undo.js) between the player and the game.  Where each
 // Phase II feature lives:
 //
-//   Base       js/nethack-c.js: NetHack's C (the reference checkpoint,
+//   Base       wasm2js/nethack-c.js: NetHack's C (the reference checkpoint,
 //              with the recorder's patches) compiled to plain JavaScript
-//              by wasm/build.sh; js/engine.js feeds it keys and turns its
+//              by c/build.sh; js/engine.js feeds it keys and turns its
 //              screen frames and PRNG log into observations.
 //   Undo       js/undo.js: a history point is the engine's memory and
 //              files at a command boundary; undo and redo write back the
 //              4 KB pages a move changed, so nothing is replayed.
 //   Livesnap   js/livesnap.js, with the C that reads and writes NetHack's
-//              structures (wasm/livesnap.c, wasm/livesnap-import.c).
+//              structures (c/livesnap.c, c/livesnap-import.c).
 //   Extension  js/extensions.js (module loading, the api, listeners), with
-//              its C side wasm/ext.c and hooks at the C sites API.md names.
+//              its C side c/ext.c and hooks at the C sites API.md names.
 
 import { NethackEngine } from './js/engine.js';
 import { UndoSession } from './js/undo.js';

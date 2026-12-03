@@ -1,6 +1,6 @@
 /* jsglue.c — the seam between compiled NetHack and the JavaScript driver.
  *
- * Built only into the JavaScript port (wasm/build.sh copies it into src/).
+ * Built only into the JavaScript port (c/build.sh copies it into src/).
  * These things live here:
  *
  *   1. keystrokes:  tty input (unixconf.h maps tgetch to js_tgetch) asks
@@ -65,7 +65,7 @@ js_screen_marker(int is_input, int seq, int cx, int cy, const char *scr,
 /* The memory the undo history (js/undo.js) compares and restores: from the
    end of the read-only data (string constants, const tables, the embedded
    data files: never written) to the top of the C heap (nothing above it is
-   in use).  wasm/build.sh reads where .rodata ends from the linker map and
+   in use).  c/build.sh reads where .rodata ends from the linker map and
    rebuilds this file with it. */
 #include <unistd.h>
 #ifndef NH_JS_RODATA_END

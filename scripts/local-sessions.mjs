@@ -13,7 +13,7 @@
 // Usage:
 //   node scripts/local-sessions.mjs [outdir]     # default tests/sessions
 // then score the JS against them (the clock switch makes the JS read the
-// real clock, as the local recorder does; see time() in wasm/jsglue.c):
+// real clock, as the local recorder does; see time() in c/jsglue.c):
 //   NETHACK_JS_REALTIME=1 node frozen/ps_test_runner.mjs tests/sessions
 //
 // Env: NETHACK_BINARY / NETHACK_INSTALL as for scripts/record-session.mjs.

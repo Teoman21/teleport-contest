@@ -1,4 +1,4 @@
-/* livesnap.h — what wasm/livesnap.c and wasm/livesnap-import.c share. */
+/* livesnap.h — what c/livesnap.c and c/livesnap-import.c share. */
 
 #ifndef LIVESNAP_H
 #define LIVESNAP_H

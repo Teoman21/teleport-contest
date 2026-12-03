@@ -1,8 +1,8 @@
 #!/bin/bash
-# wasm/regen-port-patch.sh — Rebuild wasm/patches/009-javascript-port.patch
+# c/regen-port-patch.sh — Rebuild c/patches/009-javascript-port.patch
 # from edits made in the build tree (.cache/jsbuild/tree).
 #
-# Workflow: `bash wasm/build.sh prepare`, edit files under
+# Workflow: `bash c/build.sh prepare`, edit files under
 # .cache/jsbuild/tree, then run this script with the edited paths
 # (relative to the tree) — or with no arguments to refresh the files the
 # patch already touches.  It diffs each file against upstream + the
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 B="${BUILD_DIR:-$ROOT/.cache/jsbuild}"
 UPSTREAM="${NETHACK_UPSTREAM:-$ROOT/nethack-c/upstream}"
-PATCH="$ROOT/wasm/patches/009-javascript-port.patch"
+PATCH="$ROOT/c/patches/009-javascript-port.patch"
 P="$B/pristine"
 
 files=("$@")

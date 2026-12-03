@@ -3,14 +3,14 @@
 // A Livesnap record is the game's whole state at a command boundary,
 // described by meaning: the hero, the levels, monsters, objects, PRNG
 // states, module state.  This port runs NetHack's own C (compiled into
-// js/nethack-c.js), so the record is written from and read back into the
+// wasm2js/nethack-c.js), so the record is written from and read back into the
 // C structures themselves, by C code compiled into the same file:
 //
-//   wasm/livesnap.c         export: ext_livesnap_export()
-//   wasm/livesnap-import.c  import: ext_livesnap_import()
-//   wasm/livesnap-tables.*  the ruleset's keys (object, monster, property,
+//   c/livesnap.c         export: ext_livesnap_export()
+//   c/livesnap-import.c  import: ext_livesnap_import()
+//   c/livesnap-tables.*  the ruleset's keys (object, monster, property,
 //                           skill, terrain ... names), generated from the
-//                           kit's registry by wasm/gen-livesnap-tables.mjs;
+//                           kit's registry by c/gen-livesnap-tables.mjs;
 //                           a key is looked up by its C index or value
 //
 // This file wraps the C's bundle in the session envelope (FIELDS.md
@@ -43,7 +43,7 @@
 //   record can carry them.  Here the envelope gets the launch config (only
 //   the enabled modules' sources), settings.historyEnabled (the `undo`
 //   option), the modules extension (each enabled module's api.state, kept
-//   in C memory by wasm/ext.c, and the types it added) and the manifest's
+//   in C memory by c/ext.c, and the types it added) and the manifest's
 //   sorted list of required extensions.
 //
 // Import (importLivesnap)
