@@ -473,7 +473,7 @@ read_object(struct jv *r)
 {
     struct obj *o = newobj();
     struct jv *c = J(r, "condition"), *x = J(r, "extra"),
-              *um = J(r, "unmodeledState");
+              *um = J(r, "unmodeledState"), *carrier;
     int otyp = otyp_of(GS(r, "type")), like, kind, spe = 0;
     const char *s, *let;
     static const char *const losses[] = { "none", "other", "dropped",
@@ -487,7 +487,8 @@ read_object(struct jv *r)
     o->otyp = otyp;
     o->oclass = objects[otyp].oc_class;
     o->where = OBJ_FREE;
-    o->corpsenm = (otyp == LOADSTONE) ? 0 : NON_PM;
+    /* as mksobj leaves it: NON_PM, but 0 where the field is a flag */
+    o->corpsenm = (otyp == LOADSTONE || otyp == BOULDER) ? 0 : NON_PM;
     o->quan = GL(r, "quantity");
     o->owt = GI(r, "weight");
     let = GS(r, "inventoryLetter");
@@ -561,7 +562,7 @@ read_object(struct jv *r)
         } else {
             int prep = KEYIX(LSK_TIN_PREP, GS(r, "preparation"));
 
-            spe = prep >= 0 ? -(prep + 1) : GI(um, "spe");
+            spe = prep >= 0 ? -(prep + 1) : 0;
         }
         break;
     case LSK_SK_FRUIT:
@@ -590,15 +591,13 @@ read_object(struct jv *r)
         o->leashmon = (unsigned) jid(J(r, "leashedMonster"));
         break;
     case LSK_SK_POTION_ORIGIN:
-        if (GB(r, "fromSink"))
-            o->corpsenm = 1;
+        o->fromsink = GB(r, "fromSink");
         break;
     case LSK_SK_SPELLBOOK_STUDY:
     case LSK_SK_NOVEL:
         if (kind == LSK_SK_NOVEL)
             o->novelidx = GI(r, "novelIndex");
         o->spestudied = GI(r, "studyCount");
-        spe = GI(um, "spe");
         break;
     case LSK_SK_SCARE_MONSTER_SCROLL:
         s = GS(r, "pickupState");
@@ -619,10 +618,17 @@ read_object(struct jv *r)
         spe = GI(r, "stackVariant");
         break;
     default:
-        spe = GI(um, "spe");
         break;
     }
+    if (J(um, "spe")->t == 'n') /* outside the typed field's range */
+        spe = GI(um, "spe");
     o->spe = spe;
+    if (J(um, "corpsenm")->t == 'n')
+        o->corpsenm = GI(um, "corpsenm");
+    carrier = J(J(J(r, "extensions"), "org.nethack.saddle-carrier-history"),
+                "formerCarrier");
+    if (otyp == SADDLE && carrier->t == 's')
+        o->corpsenm = (int) jid(carrier); /* the m_id of its last steed */
 
     /* the attached extras */
     if ((s = GS(x, "givenName")) != 0)
@@ -1282,9 +1288,9 @@ read_hero(struct jv *h)
                      : 0;
     u.bglyph = read_remembered_glyph(J(v, "ballUnderlyingGlyph"));
     u.cglyph = read_remembered_glyph(J(v, "chainUnderlyingGlyph"));
-    if (u.bglyph == GLYPH_UNEXPLORED) /* the zeroed start (livesnap.c) */
-        u.bglyph = 0;
-    if (u.cglyph == GLYPH_UNEXPLORED)
+    if (u.bglyph == GLYPH_UNEXPLORED && !J(v, "ball")->t) /* never punished: */
+        u.bglyph = 0;                    /* the zeroed start (livesnap.c) */
+    if (u.cglyph == GLYPH_UNEXPLORED && !J(v, "chain")->t)
         u.cglyph = 0;
     gu.unweapon = GB(J(h, "equipment"), "showBashingReminder");
 
@@ -2093,7 +2099,7 @@ read_rng_stream(struct jv *v, isaac64_ctx *c)
 
 /* the player's choices, before the game is set up from them */
 static void
-read_player(struct jv *p)
+read_character(struct jv *p, struct jv *gameplay_flags)
 {
     const char *s;
     int i;
@@ -2103,20 +2109,102 @@ read_player(struct jv *p)
         flags.initrole = i;
     if ((i = KEYIX(LSK_RACE, GS(p, "race"))) >= 0)
         flags.initrace = i;
-    flags.female = (s = GS(p, "gender")) && !strcmp(s, "female");
     flags.initgend = (s = GS(p, "initialGender")) && !strcmp(s, "female");
     for (i = 0; i < ROLE_ALIGNS; i++)
         if (aligns[i].value == align_of(GS(p, "alignment")))
             flags.initalign = i;
+    flags.pantheon = KEYIX(LSK_PANTHEON,
+                           GS(gameplay_flags, "selectedPantheon"));
+}
+
+/* The rest of PlayerIdentity.  The rc file sets pettype, which a game
+   cannot change (preferredPet null stands for "none" and "random"). */
+static void
+read_player(struct jv *p)
+{
+    const char *s;
+
+    /* named now, so plnamesuffix() does not ask (read_character() sets
+       it again, past the suffix stripping) */
+    Strcpy(svp.plname, (s = GS(p, "name")) ? s : "");
+    flags.female = (s = GS(p, "gender")) && !strcmp(s, "female");
     Strcpy(svp.pl_character, (s = GS(p, "characterCode")) ? s : "");
-    s = GS(p, "preferredPet");
-    gp.preferred_pet = !s ? 0 : !strcmp(s, "little dog") ? 'd'
-                       : !strcmp(s, "kitten") ? 'c'
-                       : !strcmp(s, "pony") ? 'h' : 0;
     Strcpy(gd.dogname, (s = GS(p, "dogName")) ? s : "");
     Strcpy(gc.catname, (s = GS(p, "catName")) ? s : "");
     Strcpy(gh.horsename, (s = GS(p, "horseName")) ? s : "");
     Strcpy(svp.pl_fruit, (s = GS(p, "fruitName")) ? s : "");
+}
+
+/* the index of k in a null-terminated key list, or -1 */
+static int
+zkey(const char *const *t, const char *k)
+{
+    int i;
+
+    for (i = 0; k && t[i]; i++)
+        if (!strcmp(t[i], k))
+            return i;
+    return -1;
+}
+
+static void
+read_class_list(struct jv *a, char *classes, int size)
+{
+    int i, n = 0, c;
+
+    for (i = 0; i < jlen(a) && n < size - 1; i++)
+        if ((c = KEYIX(LSK_OBJCLASS, jstr(JA(a, i)))) >= 0)
+            classes[n++] = (char) c;
+    classes[n] = '\0';
+}
+
+static char
+disclosure_char(const char *s)
+{
+    static const char *const names[] = {
+        "never", "always", "prompt yes", "prompt no",
+        "always choose order", "prompt choose order", 0
+    };
+    int i = zkey(names, s);
+
+    return i < 0 ? 'n' : "-+yn#?"[i];
+}
+
+static void
+read_disclosure(struct jv *d)
+{
+    static const char *const slots[] = { "inventory", "attributes",
+                                         "vanquished", "genocided",
+                                         "conduct", "overview" };
+    int i;
+
+    for (i = 0; i < SIZE(slots); i++)
+        flags.end_disclose[i] = disclosure_char(GS(d, slots[i]));
+    flags.end_disclose[i] = '\0';
+}
+
+/* "major.minor.patch", or "" for none */
+static unsigned long
+version_bits(const char *s)
+{
+    unsigned long maj = 0, min = 0, patch = 0;
+
+    if (!s || sscanf(s, "%lu.%lu.%lu", &maj, &min, &patch) != 3)
+        return 0;
+    return (maj << 24) | (min << 16) | (patch << 8);
+}
+
+static void
+read_direction_layout(const char *s)
+{
+    static const char *const pads[] = {
+        "numeric keypad", "numeric keypad with pc compatibility",
+        "phone keypad", "phone keypad with pc compatibility", 0
+    };
+    int i = zkey(pads, s);
+
+    iflags.num_pad = i >= 0;
+    iflags.num_pad_mode = i >= 0 ? i : (s && !strcmp(s, "vi with y-z swap"));
 }
 
 /* The options a game can change while it runs; the launch config's rc,
@@ -2124,6 +2212,10 @@ read_player(struct jv *p)
 static void
 read_gameplay_flags(struct jv *g)
 {
+    boolean pad = iflags.num_pad, rest = flags.rest_on_space;
+    int pad_mode = iflags.num_pad_mode;
+    const char *s;
+
     flags.acoustics = GB(g, "acoustics");
     flags.autodig = GB(g, "autoDig");
     flags.autoquiver = GB(g, "autoQuiver");
@@ -2198,6 +2290,39 @@ read_gameplay_flags(struct jv *g)
     flags.end_around = GI(g, "scoreListAround");
     flags.pickup_burden = KEYIX(LSK_BURDEN, GS(g, "pickupBurden"));
     flags.pantheon = KEYIX(LSK_PANTHEON, GS(g, "selectedPantheon"));
+    flags.vanq_sortmode = max(0, zkey(LSK_VANQSORT, GS(g, "vanquishedSort")));
+    flags.suppress_alert = version_bits(GS(g, "suppressAlertsBefore"));
+    flags.discosort = "osca"[max(0, zkey(LSK_DISCOSORT,
+                                         GS(g, "discoverySort")))];
+    flags.sortloot = "nlf"[max(0, zkey(LSK_LOOTSORT, GS(g, "lootSort")))];
+    read_class_list(J(g, "inventoryClassOrder"), flags.inv_order,
+                    (int) sizeof flags.inv_order);
+    read_class_list(J(g, "pickupClasses"), flags.pickup_types,
+                    (int) sizeof flags.pickup_types);
+    flags.menu_style = KEYIX(LSK_MENUSTYLE, GS(g, "menuStyle"));
+    flags.lootabc = zkey(LSK_LOOTABC, GS(g, "lootLetterStyle")) == 1;
+    flags.runmode = KEYIX(LSK_RUNMODE, GS(g, "runDisplayMode"));
+    read_direction_layout(GS(g, "directionKeyLayout"));
+    s = GS(g, "menuInvertBehavior");
+    iflags.menuinvertmode = !s ? 0
+                            : !strcmp(s, "skip protected rows when selecting")
+                              ? 1
+                            : !strcmp(s, "never toggle protected rows") ? 2
+                            : 0;
+    s = GS(g, "previousMessageDisplay");
+    iflags.prevmsg_window = !s ? 's'
+                            : !strcmp(s, "combination") ? 'c'
+                            : !strcmp(s, "full history") ? 'f'
+                            : !strcmp(s, "reversed history") ? 'r' : 's';
+    read_disclosure(J(g, "disclosurePolicy"));
+    /* the command table follows the layout and rest_on_space, as the
+       options menu rebuilds it when they change */
+    if (iflags.num_pad != pad || iflags.num_pad_mode != pad_mode) {
+        reset_commands(FALSE);
+        number_pad(iflags.num_pad ? 1 : 0);
+    } else if (flags.rest_on_space != rest) {
+        update_rest_on_space();
+    }
 }
 
 /* ---- 11.1: the dungeon ------------------------------------------------------ */
@@ -2446,8 +2571,13 @@ read_level_memory(struct jv *v)
             if (br->id == id)
                 ms->br = br;
     }
+    /* in dungeon order, as init_mapseen() keeps the chain */
     for (tail = &svm.mapseenchn; *tail; tail = &(*tail)->next)
-        continue;
+        if ((*tail)->lev.dnum > ms->lev.dnum
+            || ((*tail)->lev.dnum == ms->lev.dnum
+                && (*tail)->lev.dlevel > ms->lev.dlevel))
+            break;
+    ms->next = *tail;
     *tail = ms;
 }
 
@@ -3065,6 +3195,7 @@ read_global_entities(struct jv *g)
 /* ---- the bundle ------------------------------------------------------------- */
 
 extern void ext_livesnap_capture_level(long);           /* livesnap.c */
+extern void ext_livesnap_shift_pet_times(long);         /* livesnap.c */
 extern void ext_quest_text_load(void);                  /* questpgr.c */
 extern void ext_show_message(const char *, boolean);   /* topl.c */
 extern void ext_restore_reflections(void);              /* ext.c */
@@ -3235,6 +3366,7 @@ ext_livesnap_import(void)
               *queue = J(J(g, "scheduler"), "timerQueue"),
               *pres = J(parts, "presentation"), *cur, *mw;
     const char *curid = GS(man, "currentLevel");
+    int movement, felt;
     boolean *taken = (boolean *) alloc((unsigned) (jlen(queue) + 1));
     char whynot[BUFSZ];
     d_level here;
@@ -3250,7 +3382,7 @@ ext_livesnap_import(void)
         svm.mvitals[i].mvflags = mons[i].geno & G_NOCORPSE;
     init_objects();
     ext_load_modules();
-    flags.pantheon = -1;
+    read_character(J(g, "player"), J(g, "gameplayFlags"));
     role_init();
     init_dungeons();
     init_artifacts();
@@ -3272,8 +3404,13 @@ ext_livesnap_import(void)
     read_fruits(J(J(g, "staticOverlays"), "fruits"));
     read_progress(J(g, "progress"));
     read_hero(J(g, "hero"));
-    set_uasmon();
+    /* as restore.c: the base form first (set_uasmon() copies it to
+       u.mcham), and the movement left as saved (set_mon_data() would
+       prorate it from the role's form to a slower one) */
     gy.youmonst.cham = u.mcham;
+    movement = u.umovement;
+    set_uasmon();
+    u.umovement = movement;
     read_global_entities(g);
     read_history(J(g, "history"));
     iflags.undo = GB(J(&rec, "settings"), "historyEnabled");
@@ -3301,6 +3438,9 @@ ext_livesnap_import(void)
         gb.billobjs = level_bills(g, ledger);
         svo.omoves = GL(L, "lastActiveMove");
         ext_livesnap_capture_level(svo.omoves); /* as a restore keeps it */
+        /* as the move the level was left at, once savelev makes them
+           relative to this one */
+        ext_livesnap_shift_pet_times(svm.moves - svo.omoves);
         if (!(nhfp = create_levelfile(ledger, whynot)))
             panic("livesnap import: %s", whynot);
         nhfp->mode = WRITING | FREEING;
@@ -3331,6 +3471,7 @@ ext_livesnap_import(void)
     ext_restore_reflections();
 
     keep_memory(FALSE);
+    felt = u.bc_felt; /* newsym() on the hero's square feels the ball */
     if (Is_rogue_level(&u.uz))
         assign_graphics(ROGUESET);
     reset_glyphmap(gm_levelchange);
@@ -3345,6 +3486,7 @@ ext_livesnap_import(void)
     notice_mon_on();
     docrt();
     keep_memory(TRUE);
+    u.bc_felt = felt;
     read_drawn_glyphs(J(pres, "drawnGlyphs"));
     disp.botlx = TRUE;
     bot();

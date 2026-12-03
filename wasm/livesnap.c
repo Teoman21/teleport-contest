@@ -896,6 +896,22 @@ put_level_address(d_level *lev)
     obj_end();
 }
 
+/* the shopkeeper whose bill lists a used-up object (onbill() would call
+   it a paid object on the bill) */
+static struct monst *
+billing_shopkeeper(struct obj *o)
+{
+    struct monst *shk;
+    int i;
+
+    for (shk = fmon; shk; shk = shk->nmon)
+        if (shk->isshk && !DEADMONSTER(shk))
+            for (i = 0; i < ESHK(shk)->billct; i++)
+                if (ESHK(shk)->bill_p[i].bo_id == o->o_id)
+                    return shk;
+    return (struct monst *) 0;
+}
+
 static void
 put_object_placement(struct obj *o)
 {
@@ -921,16 +937,10 @@ put_object_placement(struct obj *o)
         KS("kind", "monster-inventory");
         key("monster"), v_monref(o->ocarry);
         break;
-    case OBJ_ONBILL: {
-        struct monst *shk;
-
+    case OBJ_ONBILL:
         KS("kind", "shop-bill");
-        for (shk = fmon; shk; shk = shk->nmon)
-            if (shk->isshk && onshopbill(o, shk, TRUE))
-                break;
-        key("shopkeeper"), v_monref(shk);
+        key("shopkeeper"), v_monref(billing_shopkeeper(o));
         break;
-    }
     case OBJ_MIGRATING: {
         d_level to, from;
         long mask = o->owornmask;
@@ -972,6 +982,20 @@ put_object_placement(struct obj *o)
     obj_end();
 }
 
+/* unmodeledState.spe when nothing goes there (0 can: a candy bar's) */
+#define NO_SPE LONG_MIN
+
+/* an spe outside the typed field's range: the field reads as the range
+   minimum and the raw value goes to unmodeledState.spe */
+static int
+spe_within(int spe, int lo, int hi, long *unmodeled_spe)
+{
+    if (spe >= lo && spe <= hi)
+        return spe;
+    *unmodeled_spe = spe;
+    return lo;
+}
+
 /* the type-selected fields (section 7.1's stateKind table) */
 static void
 put_object_state(struct obj *o, long *unmodeled_spe)
@@ -1006,6 +1030,7 @@ put_object_state(struct obj *o, long *unmodeled_spe)
             v_null();
         else
             v_str(MONKEY(o->corpsenm));
+        spe = spe_within(spe, 0, 2, unmodeled_spe);
         KB("laidByHero", spe == 1);
         KB("royalJellyUpgraded", spe == 2);
         break;
@@ -1033,18 +1058,20 @@ put_object_state(struct obj *o, long *unmodeled_spe)
         key("fruit"), v_id("fruit", spe);
         break;
     case LSK_SK_CANDY_WRAPPER:
-        KS("wrapper", tbl(LSK_CANDY, LSK_CANDY_N, spe));
+        KS("wrapper", LSK_CANDY[spe_within(spe, 1, LSK_CANDY_N - 1,
+                                           unmodeled_spe)]);
         break;
     case LSK_SK_TOWEL:
-        KI("wetness", spe);
+        KI("wetness", spe_within(spe, 0, 7, unmodeled_spe));
         break;
     case LSK_SK_CANDELABRUM:
-        KI("attachedCandles", spe);
+        KI("attachedCandles", spe_within(spe, 0, 7, unmodeled_spe));
         break;
     case LSK_SK_MAGIC_LAMP:
-        KB("djinniPresent", spe);
+        KB("djinniPresent", spe_within(spe, 0, 1, unmodeled_spe));
         break;
     case LSK_SK_SPECIAL_CONTAINER:
+        spe = spe_within(spe, 0, 2, unmodeled_spe);
         KS("specialContents", spe == 1 ? "Schrodinger's cat"
                               : spe == 2 ? "royal coffers" : "ordinary");
         break;
@@ -1068,20 +1095,23 @@ put_object_state(struct obj *o, long *unmodeled_spe)
             *unmodeled_spe = spe;
         break;
     case LSK_SK_SCARE_MONSTER_SCROLL:
+        spe = spe_within(spe, 0, 1, unmodeled_spe);
         KS("pickupState", spe ? "picked up" : "untouched");
         break;
     case LSK_SK_MAIL_SCROLL:
+        spe = spe_within(spe, 0, 2, unmodeled_spe);
         KS("provenance", spe == 1 ? "bones or wish" : spe == 2 ? "written"
                          : "normal");
         break;
     case LSK_SK_VENOM:
-        KB("createdByHero", spe);
+        KB("createdByHero", spe_within(spe, 0, 1, unmodeled_spe));
         break;
     case LSK_SK_LIGHT_ORIGIN:
-        KB("transformedFromSpecialLight", spe == 0);
+        KB("transformedFromSpecialLight",
+           spe_within(spe, 0, 1, unmodeled_spe) == 0);
         break;
     case LSK_SK_STACK_VARIANT:
-        KI("stackVariant", spe);
+        KI("stackVariant", spe_within(spe, 0, 7, unmodeled_spe));
         break;
     default:
         if (spe)
@@ -1095,7 +1125,7 @@ put_object_record(struct obj *o)
 {
     struct objdef_cond { unsigned char hazard, broken, recharge; } c;
     int like = o->otyp < NUM_OBJECTS ? o->otyp : ext_like_otyp(o->otyp);
-    long unmodeled_spe = 0;
+    long unmodeled_spe = NO_SPE;
     char letter[2];
     struct obj *in;
     static const char *const losses[] = { "none", "other", "dropped",
@@ -1183,8 +1213,11 @@ put_object_record(struct obj *o)
     obj_end();
     key("unmodeledState");
     obj_begin();
-    if (unmodeled_spe)
+    if (unmodeled_spe != NO_SPE)
         KI("spe", unmodeled_spe);
+    if (LSK_OBJDEF[like].state == LSK_SK_POTION_ORIGIN
+        && o->fromsink != 0 && o->fromsink != 1)
+        KI("corpsenm", o->corpsenm);
     if (o->otrapped && !c.hazard)
         KI("otrapped", 1);
     if (o->obroken && !c.broken)
@@ -1196,7 +1229,17 @@ put_object_record(struct obj *o)
     if (o->usecount && objects[like].oc_class != SPBOOK_CLASS)
         KI("usecount", o->usecount);
     obj_end();
-    key("extensions"), obj_begin(), obj_end();
+    key("extensions");
+    obj_begin();
+    if (o->otyp == SADDLE && o->where != OBJ_MIGRATING
+        && o->corpsenm != NON_PM) {
+        /* corpsenm overloaded: the m_id of the steed that wore it */
+        key("org.nethack.saddle-carrier-history");
+        obj_begin();
+        key("formerCarrier"), v_id("monster", o->corpsenm);
+        obj_end();
+    }
+    obj_end();
     obj_end();
 }
 
@@ -1814,9 +1857,15 @@ put_hero_record(void)
     if (uball && uchain && uball->where == OBJ_FLOOR
         && uchain->where == OBJ_FLOOR && uball->ox == uchain->ox
         && uball->oy == uchain->oy) {
-        if (u.bc_order == 1) /* BCPOS_CHAIN: chain on top, listed last */
+        struct obj *o = svl.level.objects[uball->ox][uball->oy];
+
+        /* bottom-up, from the pile itself (u.bc_order is kept current
+           only while the hero is blind) */
+        while (o && o != uball && o != uchain)
+            o = o->nexthere;
+        if (o == uchain) /* the chain is above the ball */
             v_str("ball"), v_str("chain");
-        else if (u.bc_order == 2) /* BCPOS_BALL */
+        else
             v_str("chain"), v_str("ball");
     }
     arr_end();
@@ -2503,7 +2552,7 @@ put_level_document(void)
     struct cemetery *cem;
     struct exclusion_zone *z;
     light_source *ls;
-    int i, count, next;
+    int i, count, next, ndoors;
     long wgrow;
     coord *slots;
     coordxy x, y;
@@ -2529,9 +2578,15 @@ put_level_document(void)
     put_dest("downDestination", &svd.dndest);
     obj_end();
     put_map();
+    /* a level in its file has the doors getlev counts from its rooms (a
+       door added after the last room, such as a vault niche's, drops out) */
+    ndoors = !leaving ? gd.doorindex
+             : svn.nroom ? svr.rooms[svn.nroom - 1].fdoor
+                               + svr.rooms[svn.nroom - 1].doorct
+             : 0;
     key("doors");
     arr_begin();
-    for (i = 0; i < gd.doorindex; i++)
+    for (i = 0; i < ndoors; i++)
         v_coord(svd.doors[i].x, svd.doors[i].y);
     arr_end();
     key("rooms");
@@ -4180,23 +4235,88 @@ ext_livesnap_capture_level(long moves)
     capture_level(moves);
 }
 
-/* goto_level(): keep the level being left */
+/* goto_level(): keep the level being left, as savelev() will write it:
+   without the dead monsters and deleted objects it purges first, and with
+   its priests' temple-entry moves forgotten */
 void
 ext_livesnap_leave_level(void)
 {
+    struct monst *m;
+
+    if (iflags.purge_monsters)
+        dmonsfree();
+    if (go.objs_deleted)
+        dobjsfree();
+    for (m = fmon; m; m = m->nmon)
+        if (m->ispriest)
+            forget_temple_entry(m);
     capture_level(svm.moves);
 }
 
-/* restore.c: a level of a save file, as it is written to its own file */
+/* savemon() writes a pet's drop and hunger moves relative to the current
+   move, so a level read back later has them that much later */
+void
+ext_livesnap_shift_pet_times(long delta)
+{
+    struct monst *m;
+
+    for (m = fmon; m; m = m->nmon)
+        if (has_edog(m)) {
+            EDOG(m)->droptime += delta;
+            EDOG(m)->hungrytime += delta;
+        }
+}
+
+/* a stair's or trap's destination, absolute against level 'from' (as the
+   save file's relative dlevel was made absolute), made absolute against
+   level 'to' instead */
+static void
+rebase_level(d_level *dest, d_level *from, d_level *to)
+{
+    if (dest->dnum == from->dnum)
+        dest->dlevel -= from->dlevel;
+    if (dest->dnum == to->dnum)
+        dest->dlevel += to->dlevel;
+}
+
+/* the stairs and traps of the level in memory, rebased */
+static void
+rebase_destinations(d_level *from, d_level *to)
+{
+    stairway *st;
+    struct trap *t;
+
+    for (st = gs.stairs; st; st = st->next)
+        rebase_level(&st->tolev, from, to);
+    for (t = gf.ftrap; t; t = t->ntrap)
+        rebase_level(&t->dst, from, to);
+}
+
+/* restore.c: a level of a save file, as it is written to its own file.
+   getlev read it while the hero stood elsewhere: its destinations are
+   based on the hero's level and its shops have no resident. Both are
+   right for this level during the capture and put back for savelev. */
 void
 ext_livesnap_restored_level(xint8 ledger)
 {
-    d_level here = u.uz;
+    d_level here = u.uz, there;
+    struct monst *shk;
 
-    u.uz.dnum = ledger_to_dnum(ledger);
-    u.uz.dlevel = ledger_to_dlev(ledger);
+    there.dnum = ledger_to_dnum(ledger);
+    there.dlevel = ledger_to_dlev(ledger);
+    rebase_destinations(&here, &there);
+    ext_livesnap_shift_pet_times(svo.omoves - svm.moves);
+    u.uz = there;
+    for (shk = fmon; shk; shk = shk->nmon)
+        if (shk->isshk)
+            set_residency(shk, FALSE);
     capture_level(svo.omoves);
+    for (shk = fmon; shk; shk = shk->nmon)
+        if (shk->isshk)
+            set_residency(shk, TRUE);
     u.uz = here;
+    ext_livesnap_shift_pet_times(svm.moves - svo.omoves);
+    rebase_destinations(&there, &here);
 }
 
 /* ---- the bundle --------------------------------------------------------- */

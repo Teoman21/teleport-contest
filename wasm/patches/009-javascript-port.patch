@@ -3255,10 +3255,10 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
          custompline(OVERRIDE_MSGTYPE | SUPPRESS_HISTORY, "%s", prompt);
 +#ifdef __EMSCRIPTEN__ /* the prompt a key answers (ext_history_answer) */
 +        ext_yn_prompt = prompt;
-         q = readchar();
++        q = readchar();
 +        ext_yn_prompt = 0;
 +#else
-+        q = readchar();
+         q = readchar();
 +#endif
          goto clean_up;
      }
@@ -3283,7 +3283,7 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
  #ifdef DUMPLOG_CORE
          dumplogmsg(gt.toplines);
  #endif
-@@ -742,3 +767,137 @@
+@@ -742,3 +767,140 @@
  #endif /* TTY_GRAPHICS */
  
  /*topl.c*/
@@ -3348,14 +3348,17 @@ diff --git a/win/tty/topl.c b/win/tty/topl.c
 +            free(cw->data[i]), cw->data[i] = 0, cw->datlen[i] = 0;
 +    if (n > rows)
 +        n = rows;
++    /* wrapped: the oldest message, which the next write replaces, sits
++       after the others at maxrow, as C leaves a ring it has not filled
++       (save_currentstate() copies the top line without advancing) */
 +    for (i = 0; i < n; i++) {
-+        idx = !wrapped ? i : !i ? 0 : rows - n + i;
++        idx = !wrapped ? i : !i ? n - 1 : i - 1;
 +        cw->data[idx] = dupstr(texts[i]);
 +        cw->datlen[idx] = (short) (strlen(texts[i]) + 1);
 +        if (idx < 512)
 +            ext_msg_moves[idx] = moves[i];
 +    }
-+    cw->maxrow = wrapped ? 0 : n % rows;
++    cw->maxrow = wrapped ? n - 1 : n % rows;
 +    cw->maxcol = (cw->maxrow - recall + rows) % rows;
 +}
 +
