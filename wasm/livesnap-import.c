@@ -1035,6 +1035,73 @@ read_remembered_glyph(struct jv *g)
     return GLYPH_UNEXPLORED;
 }
 
+/* ---- the presentation part: the screen the exporter showed ---------------- */
+
+/* the record's map memory, kept through the redraw: newsym() refreshes the
+   memory of every square in view, even one the hero had not looked at again
+   since it changed (a pet placed after the screen was drawn) */
+static int kept_memory[COLNO][ROWNO];
+
+static void
+keep_memory(boolean restore)
+{
+    coordxy x, y;
+
+    for (x = 1; x < COLNO; x++)
+        for (y = 0; y < ROWNO; y++)
+            if (restore)
+                levl[x][y].glyph = kept_memory[x][y];
+            else
+                kept_memory[x][y] = levl[x][y].glyph;
+}
+
+static int
+read_drawn_glyph(struct jv *g)
+{
+    const char *k = GS(g, "kind");
+
+    if (!k || strcmp(k, "swallow"))
+        return read_remembered_glyph(g);
+    return GLYPH_SWALLOW_OFF + (mndx_of(GS(g, "species")) << 3)
+           + KEYIX(LSK_MAPSYM, GS(g, "symbol")) - S_sw_tl;
+}
+
+/* Every square shows its drawnGlyphs entry, or else its remembered glyph;
+   without a list (null) the redraw stands. */
+static void
+read_drawn_glyphs(struct jv *drawn)
+{
+    coordxy x, y;
+    int i;
+
+    if (drawn->t != 'a')
+        return;
+    for (x = 1; x < COLNO; x++)
+        for (y = 0; y < ROWNO; y++)
+            show_glyph(x, y, levl[x][y].glyph);
+    for (i = 0; i < jlen(drawn); i++) {
+        struct jv *e = JA(drawn, i);
+
+        show_glyph(GI(e, "x"), GI(e, "y"), read_drawn_glyph(J(e, "glyph")));
+    }
+}
+
+/* The turn the status line shows, when a run's last step left it behind:
+   timebot() with moves equal to it. */
+static void
+read_status_time(struct jv *shown)
+{
+    long now = svm.moves;
+
+    if (shown->t != 'n' && shown->t != 's')
+        return;
+    svm.moves = jnum(shown);
+    gu.update_all = TRUE;
+    timebot();
+    gu.update_all = FALSE;
+    svm.moves = now;
+}
+
 /* ---- 5: the hero ------------------------------------------------------------ */
 
 static const char *const attr_names[] = { "strength", "intelligence",
@@ -3263,6 +3330,7 @@ ext_livesnap_import(void)
     free(taken);
     ext_restore_reflections();
 
+    keep_memory(FALSE);
     if (Is_rogue_level(&u.uz))
         assign_graphics(ROGUESET);
     reset_glyphmap(gm_levelchange);
@@ -3276,8 +3344,11 @@ ext_livesnap_import(void)
     program_state.beyond_savefile_load = 1;
     notice_mon_on();
     docrt();
+    keep_memory(TRUE);
+    read_drawn_glyphs(J(pres, "drawnGlyphs"));
     disp.botlx = TRUE;
     bot();
+    read_status_time(J(pres, "statusTimeShown"));
     mw = J(pres, "messageWindow");
     ext_show_message(jstr(JA(J(mw, "currentMessages"), 0)),
                      GB(mw, "requiresAcknowledgement"));

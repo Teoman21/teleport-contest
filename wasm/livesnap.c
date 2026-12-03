@@ -483,6 +483,86 @@ class_list(const char *k, const char *classes)
     arr_end();
 }
 
+static const char *
+message_action(int msgtype)
+{
+    switch (abs(msgtype)) { /* hide_unhide_msgtypes() negates for a while */
+    case MSGTYP_NOREP: return "suppress repeats";
+    case MSGTYP_NOSHOW: return "hide";
+    case MSGTYP_STOP: return "stop for acknowledgement";
+    default: return "show";
+    }
+}
+
+static void
+put_binding(uchar k, const char *command)
+{
+    char spelled[QBUFSZ];
+
+    obj_begin();
+    KS("key", key2txt(k, spelled));
+    KS("command", command);
+    obj_end();
+}
+
+/* The rc file's rule lists, each in the order the game tests them: the
+   AUTOPICKUP_EXCEPTION and MSGTYPE chains, and the BIND and AUTOCOMPLETE
+   changes that C's own option writer lists (get_changed_key_binds(),
+   all_options_autocomplete()). */
+static void
+put_rule_lists(void)
+{
+    struct autopickup_exception *ape;
+    struct plinemsg_type *mt;
+    struct Cmd_bind *b;
+    const struct ext_func_tab *ec;
+    uchar bound[256];
+    char command[BUFSZ];
+
+    key("autopickupExceptions"), arr_begin();
+    for (ape = ga.apelist; ape; ape = ape->next) {
+        obj_begin();
+        KS("pattern", ape->pattern);
+        KS("action", ape->grab ? "always pick up" : "never pick up");
+        obj_end();
+    }
+    arr_end();
+    key("messageRules"), arr_begin();
+    for (mt = gp.plinemsg_types; mt; mt = mt->next) {
+        obj_begin();
+        KS("pattern", mt->pattern);
+        KS("action", message_action(mt->msgtype));
+        obj_end();
+    }
+    arr_end();
+    key("commandBindings"), arr_begin();
+    (void) memset(bound, 0, sizeof bound);
+    for (b = gc.Cmd.cmdbinds; b; b = b->next) {
+        bound[b->key] = 1;
+        if (!b->userbind || !b->cmd || b->cmd->key == b->key)
+            continue;
+        if (b->cmd->flags & CMD_PARAM)
+            Snprintf(command, sizeof command, "%s(%s)", b->cmd->ef_txt,
+                     b->param ? b->param : "");
+        else
+            Strcpy(command, b->cmd->ef_txt);
+        put_binding(b->key, command);
+    }
+    for (ec = extcmdlist; ec->ef_txt; ec++)
+        if (ec->key && !bound[ec->key])
+            put_binding(ec->key, "nothing");
+    arr_end();
+    key("commandAutocompletions"), arr_begin();
+    for (ec = extcmdlist; ec->ef_txt; ec++)
+        if (ec->flags & AUTOCOMP_ADJ) {
+            obj_begin();
+            KS("command", ec->ef_txt);
+            KB("enabled", (ec->flags & AUTOCOMPLETE) != 0);
+            obj_end();
+        }
+    arr_end();
+}
+
 static void
 put_gameplay_flags(void)
 {
@@ -608,10 +688,7 @@ put_gameplay_flags(void)
     KS("conduct", disclosure(flags.end_disclose[4]));
     KS("overview", disclosure(flags.end_disclose[5]));
     obj_end();
-    key("autopickupExceptions"), arr_begin(), arr_end();
-    key("messageRules"), arr_begin(), arr_end();
-    key("commandBindings"), arr_begin(), arr_end();
-    key("commandAutocompletions"), arr_begin(), arr_end();
+    put_rule_lists();
     obj_end();
 }
 
@@ -3941,11 +4018,28 @@ put_timer(timer_element *t)
 
 /* ---- the presentation part ---------------------------------------------- */
 
+/* A square of the map window: a RememberedGlyph, or a square of the box
+   drawn around an engulfed hero. */
+static void
+put_drawn_glyph(int glyph)
+{
+    if (!glyph_is_swallow(glyph)) {
+        put_remembered_glyph(glyph);
+        return;
+    }
+    obj_begin();
+    KS("kind", "swallow");
+    KS("species", MONKEY((glyph - GLYPH_SWALLOW_OFF) >> 3));
+    KS("symbol", tbl(LSK_MAPSYM, LSK_MAPSYM_N,
+                     S_sw_tl + glyph_to_swallow(glyph)));
+    obj_end();
+}
+
 static void
 put_presentation(void)
 {
     coordxy x, y;
-    struct WinDesc *cw = wins[WIN_MESSAGE];
+    long shown;
 
     obj_begin();
     KS("format", "nethack-livesnap-presentation-1");
@@ -3969,7 +4063,6 @@ put_presentation(void)
         v_str(gt.toplines);
     arr_end();
     obj_end();
-    (void) cw;
     key("displayOptions");
     obj_begin();
     KS("primarySymbolSet", gs.symset[PRIMARYSET].name);
@@ -3981,10 +4074,15 @@ put_presentation(void)
             if (gg.gbuf[y][x].glyphinfo.glyph != levl[x][y].glyph) {
                 obj_begin();
                 KI("x", x), KI("y", y);
-                key("glyph"), put_remembered_glyph(gg.gbuf[y][x].glyphinfo.glyph);
+                key("glyph"), put_drawn_glyph(gg.gbuf[y][x].glyphinfo.glyph);
                 obj_end();
             }
     arr_end();
+    /* the turn the status line shows, when a run's last step left it
+       behind (moveloop() skips the time update while running) */
+    shown = gb.blstats[gn.now_or_before_idx][BL_TIME].a.a_long;
+    if (flags.time && shown != svm.moves)
+        K64("statusTimeShown", shown);
     obj_end();
 }
 
