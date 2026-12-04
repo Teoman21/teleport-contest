@@ -31,8 +31,8 @@
 //   Loading.  newgame() calls ext_load_modules() after init_objects() and
 //   before init_dungeons(): load() below imports each enabled module from
 //   data: URLs (a fresh copy per game, so no module state survives a game),
-//   runs install(api), and declares its branch, object, monster and
-//   artifact types.  The C appends the types after NetHack's own in mons[],
+//   declares its object, monster and artifact types and its branch, then
+//   runs its install(api) (API.md "Module loading").  The C appends the types after NetHack's own in mons[],
 //   objects[] and artilist[] (room is reserved there), drawn as the native
 //   type they are "like".
 //
@@ -420,9 +420,13 @@ export class ExtensionHost {
             if (typeof exports.install !== 'function') refuse(mod.id, 'it has no install(api)');
             this.loaded.push({ mod, index, exports });
         }
-        for (const entry of this.loaded) this.declareBranch(entry);
         for (const entry of this.loaded) {
             const { mod, index, exports } = entry;
+            // its content, definition and levels first: install(api) may use them
+            this.declareObjects(entry);
+            this.declareMonsters(entry);
+            this.declareArtifacts(entry);
+            this.declareBranch(entry);
             this.writeState(index, { __host_enabled: true });
             entry.api = this.makeApi(entry);
             exports.install(entry.api);
@@ -436,9 +440,6 @@ export class ExtensionHost {
                 this.writeState(index, saved);
             }
         }
-        for (const entry of this.loaded) this.declareObjects(entry);
-        for (const entry of this.loaded) this.declareMonsters(entry);
-        for (const entry of this.loaded) this.declareArtifacts(entry);
         this.notices = this.loaded.flatMap(noticesOf);
         return 0;
     }

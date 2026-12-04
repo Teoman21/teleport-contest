@@ -4321,10 +4321,22 @@ livesnap_restored_level(xint8 ledger)
 
 /* ---- the bundle --------------------------------------------------------- */
 
+/* manifest.levels is in string order of the ids (FIELDS.md 2.1):
+   "level:10" before "level:2" */
+static int
+by_level_id(const genericptr_t a, const genericptr_t b)
+{
+    char x[16], y[16];
+
+    Sprintf(x, "%d", *(const int *) a);
+    Sprintf(y, "%d", *(const int *) b);
+    return strcmp(x, y);
+}
+
 EMSCRIPTEN_KEEPALIVE const char *
 livesnap_export(void)
 {
-    int l, cur = ledger_no(&u.uz);
+    int l, i, nkept, kept[MAXLINFO], cur = ledger_no(&u.uz);
     char b[64];
 
     olen = 0;
@@ -4359,10 +4371,13 @@ livesnap_export(void)
     end_map();
     key("levels");
     begin_list();
-    for (l = 1; l < MAXLINFO; l++) {
-        if (l != cur && !((svl.level_info[l].flags & LFILE_EXISTS)
-                          && stored[l].doc))
-            continue;
+    for (nkept = 0, l = 1; l < MAXLINFO; l++)
+        if (l == cur || ((svl.level_info[l].flags & LFILE_EXISTS)
+                         && stored[l].doc))
+            kept[nkept++] = l;
+    qsort(kept, nkept, sizeof kept[0], by_level_id);
+    for (i = 0; i < nkept; i++) {
+        l = kept[i];
         Sprintf(b, "level:%d", l);
         begin_map();
         field_str("levelId", b);
