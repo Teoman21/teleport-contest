@@ -80,7 +80,7 @@ static char *jbuf;
 static size_t jlen, jcap;
 
 static void
-jput(const char *s)
+json_emit(const char *s)
 {
     size_t n = strlen(s);
 
@@ -93,31 +93,31 @@ jput(const char *s)
 }
 
 static void
-jreset(void)
+json_reset(void)
 {
     jlen = 0;
-    jput("");
+    json_emit("");
 }
 
 static void
-jint(long v)
+json_int(long v)
 {
     char b[32];
 
     Sprintf(b, "%ld", v);
-    jput(b);
+    json_emit(b);
 }
 
 static void
-jstr(const char *s)
+json_string(const char *s)
 {
     char b[8];
 
     if (!s) {
-        jput("null");
+        json_emit("null");
         return;
     }
-    jput("\"");
+    json_emit("\"");
     for (; *s; s++) {
         unsigned char c = (unsigned char) *s;
 
@@ -128,23 +128,23 @@ jstr(const char *s)
         } else {
             b[0] = c, b[1] = 0;
         }
-        jput(b);
+        json_emit(b);
     }
-    jput("\"");
+    json_emit("\"");
 }
 
 /* key:value pairs; `first` decides the comma */
 static void
-jkey(const char *k, boolean first)
+json_key(const char *k, boolean first)
 {
     if (!first)
-        jput(",");
-    jstr(k);
-    jput(":");
+        json_emit(",");
+    json_string(k);
+    json_emit(":");
 }
-#define JINT(k, v) (jkey(k, FALSE), jint((long) (v)))
-#define JBOOL(k, v) (jkey(k, FALSE), jput((v) ? "true" : "false"))
-#define JSTR(k, v) (jkey(k, FALSE), jstr(v))
+#define field_int(k, v) (json_key(k, FALSE), json_int((long) (v)))
+#define field_bool(k, v) (json_key(k, FALSE), json_emit((v) ? "true" : "false"))
+#define field_str(k, v) (json_key(k, FALSE), json_string(v))
 
 /* The last JSON text built, for JavaScript to read. */
 EMSCRIPTEN_KEEPALIVE const char *
@@ -846,13 +846,13 @@ ext_op_des(const char *code, int kind)
         if (r < 0)
             return -1;
     }
-    jreset();
+    json_reset();
     if (kind == 1 && ext_last_obj)
         put_object(ext_last_obj);
     else if (kind == 2 && ext_last_mon)
         put_monster(ext_last_mon);
     else
-        jput("null");
+        json_emit("null");
     return 0;
 }
 
@@ -871,13 +871,13 @@ run_des(lua_State *L, const char *code)
 EMSCRIPTEN_KEEPALIVE int
 ext_callback_subject(int kind)
 {
-    jreset();
+    json_reset();
     if (kind == 1 && ext_last_obj)
         put_object(ext_last_obj);
     else if (kind == 2 && ext_last_mon)
         put_monster(ext_last_mon);
     else
-        jput("null");
+        json_emit("null");
     return 0;
 }
 
@@ -1081,19 +1081,19 @@ put_object_n(struct obj *o, long quantity)
     char cls[2];
 
     cls[0] = def_oc_syms[(int) objects[o->otyp].oc_class].sym, cls[1] = 0;
-    jput("{");
-    jkey("oid", TRUE), jint(o->o_id);
-    JSTR("id", OBJ_NAME(objects[o->otyp]));
-    JSTR("type", t ? t->id : OBJ_NAME(objects[o->otyp]));
-    JINT("quantity", quantity < 0 ? o->quan : quantity);
-    JSTR("class", cls);
-    JSTR("material", materialnm[objects[o->otyp].oc_material]);
-    JSTR("called", has_oname(o) ? ONAME(o) : (char *) 0);
-    JINT("eroded", o->oeroded);
-    JSTR("artifact", o->oartifact ? artifact_id(o->oartifact) : (char *) 0);
-    JBOOL("locked", o->olocked);
-    JBOOL("broken", o->obroken);
-    jput("}");
+    json_emit("{");
+    json_key("oid", TRUE), json_int(o->o_id);
+    field_str("id", OBJ_NAME(objects[o->otyp]));
+    field_str("type", t ? t->id : OBJ_NAME(objects[o->otyp]));
+    field_int("quantity", quantity < 0 ? o->quan : quantity);
+    field_str("class", cls);
+    field_str("material", materialnm[objects[o->otyp].oc_material]);
+    field_str("called", has_oname(o) ? ONAME(o) : (char *) 0);
+    field_int("eroded", o->oeroded);
+    field_str("artifact", o->oartifact ? artifact_id(o->oartifact) : (char *) 0);
+    field_bool("locked", o->olocked);
+    field_bool("broken", o->obroken);
+    json_emit("}");
 }
 
 static void
@@ -1113,26 +1113,26 @@ put_monster(struct monst *m)
 {
     struct ext_mtype *t = ext_mtype(monsndx(m->data));
 
-    jput("{");
-    jkey("mid", TRUE), jint(m->m_id);
-    JSTR("name", mon_name(m->data));
-    JSTR("type", t ? t->id : mon_name(m->data));
-    JSTR("called", has_mgivenname(m) ? MGIVENNAME(m) : (char *) 0);
-    JINT("x", m->mx);
-    JINT("y", m->my);
-    JBOOL("peaceful", m->mpeaceful);
-    JBOOL("tame", m->mtame);
-    jput("}");
+    json_emit("{");
+    json_key("mid", TRUE), json_int(m->m_id);
+    field_str("name", mon_name(m->data));
+    field_str("type", t ? t->id : mon_name(m->data));
+    field_str("called", has_mgivenname(m) ? MGIVENNAME(m) : (char *) 0);
+    field_int("x", m->mx);
+    field_int("y", m->my);
+    field_bool("peaceful", m->mpeaceful);
+    field_bool("tame", m->mtame);
+    json_emit("}");
 }
 
 static void
 put_xy(const char *k, coordxy x, coordxy y, boolean first)
 {
-    jkey(k, first);
-    jput("{");
-    jkey("x", TRUE), jint(x);
-    JINT("y", y);
-    jput("}");
+    json_key(k, first);
+    json_emit("{");
+    json_key("x", TRUE), json_int(x);
+    field_int("y", y);
+    json_emit("}");
 }
 
 /* "dungeon:<dnum>:<dlevel>" */
@@ -1142,7 +1142,7 @@ put_place(const char *k, d_level *lev)
     char b[64];
 
     Sprintf(b, "dungeon:%d:%d", lev->dnum, lev->dlevel);
-    JSTR(k, b);
+    field_str(k, b);
 }
 
 static boolean
@@ -1201,37 +1201,37 @@ ext_op_hero(int oid)
         zone = "wizard_tower";
     else if (In_sokoban(&u.uz) && !in_branch(&u.uz))
         zone = "sokoban";
-    jreset();
-    jput("{");
+    json_reset();
+    json_emit("{");
     if (oid) {
-        jkey("carries", TRUE), jput(carried_somewhere(gi.invent, oid)
+        json_key("carries", TRUE), json_emit(carried_somewhere(gi.invent, oid)
                                     ? "true" : "false");
         first = FALSE;
     }
-    jkey("x", first), jint(u.ux);
-    JINT("y", u.uy);
-    JBOOL("blind", Blind);
-    JBOOL("hallucinating", Hallucination);
-    JINT("dex", ACURR(A_DEX));
-    JINT("cha", ACURR(A_CHA));
-    JBOOL("female", flags.female);
-    JSTR("role", gu.urole.name.m);
-    jkey("inventory", FALSE), jput("[");
+    json_key("x", first), json_int(u.ux);
+    field_int("y", u.uy);
+    field_bool("blind", Blind);
+    field_bool("hallucinating", Hallucination);
+    field_int("dex", ACURR(A_DEX));
+    field_int("cha", ACURR(A_CHA));
+    field_bool("female", flags.female);
+    field_str("role", gu.urole.name.m);
+    json_key("inventory", FALSE), json_emit("[");
     for (o = gi.invent; o; o = o->nobj) {
         if (o != gi.invent)
-            jput(",");
+            json_emit(",");
         put_object(o);
         jlen--, jbuf[jlen] = 0; /* reopen the object for "lit" */
-        JBOOL("lit", o->lamplit);
-        jput("}");
+        field_bool("lit", o->lamplit);
+        json_emit("}");
     }
-    jput("]");
-    JBOOL("amulet", u.uhave.amulet);
-    JSTR("dungeon", svd.dungeons[u.uz.dnum].dname);
-    JSTR("level", lev);
+    json_emit("]");
+    field_bool("amulet", u.uhave.amulet);
+    field_str("dungeon", svd.dungeons[u.uz.dnum].dname);
+    field_str("level", lev);
     put_place("place", &u.uz);
-    JSTR("zone", zone);
-    jput("}");
+    field_str("zone", zone);
+    json_emit("}");
     return jbuf;
 }
 
@@ -1242,17 +1242,17 @@ ext_op_monsters(void)
     struct monst *m;
     boolean any = FALSE;
 
-    jreset();
-    jput("[");
+    json_reset();
+    json_emit("[");
     for (m = fmon; m; m = m->nmon) {
         if (DEADMONSTER(m) || !canspotmon(m))
             continue;
         if (any)
-            jput(",");
+            json_emit(",");
         put_monster(m);
         any = TRUE;
     }
-    jput("]");
+    json_emit("]");
     return jbuf;
 }
 
@@ -1263,17 +1263,17 @@ ext_op_objects_at(int x, int y)
     struct obj *o, *pile[512];
     int n = 0;
 
-    jreset();
-    jput("[");
+    json_reset();
+    json_emit("[");
     if (isok(x, y))
         for (o = svl.level.objects[x][y]; o && n < 512; o = o->nexthere)
             pile[n++] = o;
     while (n-- > 0) {
         put_object(pile[n]);
         if (n)
-            jput(",");
+            json_emit(",");
     }
-    jput("]");
+    json_emit("]");
     return jbuf;
 }
 
@@ -1282,11 +1282,11 @@ ext_op_monster_at(int x, int y)
 {
     struct monst *m = isok(x, y) ? m_at(x, y) : 0;
 
-    jreset();
+    json_reset();
     if (m && !DEADMONSTER(m))
         put_monster(m);
     else
-        jput("null");
+        json_emit("null");
     return jbuf;
 }
 
@@ -1299,47 +1299,47 @@ ext_op_getmap(int x, int y)
     stairway *sway;
 
     ch[0] = ext_typ2chr(lev->typ), ch[1] = 0;
-    jreset();
-    jput("{");
-    jkey("glyph", TRUE), jint(lev->glyph);
-    JINT("typ", lev->typ);
-    JSTR("typ_name", levltyp_to_name(lev->typ));
-    JSTR("mapchr", ch);
-    JINT("seenv", lev->seenv);
-    JBOOL("horizontal", lev->horizontal);
-    JBOOL("lit", lev->lit);
-    JBOOL("waslit", lev->waslit);
-    JINT("roomno", lev->roomno);
-    JBOOL("edge", lev->edge);
-    JBOOL("candig", lev->candig);
-    JBOOL("has_trap", t_at(x, y) != 0);
-    jkey("flags", FALSE), jput("{");
+    json_reset();
+    json_emit("{");
+    json_key("glyph", TRUE), json_int(lev->glyph);
+    field_int("typ", lev->typ);
+    field_str("typ_name", levltyp_to_name(lev->typ));
+    field_str("mapchr", ch);
+    field_int("seenv", lev->seenv);
+    field_bool("horizontal", lev->horizontal);
+    field_bool("lit", lev->lit);
+    field_bool("waslit", lev->waslit);
+    field_int("roomno", lev->roomno);
+    field_bool("edge", lev->edge);
+    field_bool("candig", lev->candig);
+    field_bool("has_trap", t_at(x, y) != 0);
+    json_key("flags", FALSE), json_emit("{");
     if (IS_DOOR(lev->typ)) {
-        jkey("nodoor", TRUE), jput(lev->flags == D_NODOOR ? "true" : "false");
-        JBOOL("broken", lev->flags & D_BROKEN);
-        JBOOL("isopen", lev->flags & D_ISOPEN);
-        JBOOL("closed", lev->flags & D_CLOSED);
-        JBOOL("locked", lev->flags & D_LOCKED);
-        JBOOL("trapped", lev->flags & D_TRAPPED);
+        json_key("nodoor", TRUE), json_emit(lev->flags == D_NODOOR ? "true" : "false");
+        field_bool("broken", lev->flags & D_BROKEN);
+        field_bool("isopen", lev->flags & D_ISOPEN);
+        field_bool("closed", lev->flags & D_CLOSED);
+        field_bool("locked", lev->flags & D_LOCKED);
+        field_bool("trapped", lev->flags & D_TRAPPED);
     } else if (IS_ALTAR(lev->typ)) {
-        jkey("shrine", TRUE), jput((lev->flags & AM_SHRINE) ? "true" : "false");
+        json_key("shrine", TRUE), json_emit((lev->flags & AM_SHRINE) ? "true" : "false");
     } else if (IS_THRONE(lev->typ)) {
-        jkey("looted", TRUE), jput((lev->flags & T_LOOTED) ? "true" : "false");
+        json_key("looted", TRUE), json_emit((lev->flags & T_LOOTED) ? "true" : "false");
     } else if (lev->typ == TREE) {
-        jkey("looted", TRUE), jput((lev->flags & TREE_LOOTED) ? "true" : "false");
-        JBOOL("swarm", lev->flags & TREE_SWARM);
+        json_key("looted", TRUE), json_emit((lev->flags & TREE_LOOTED) ? "true" : "false");
+        field_bool("swarm", lev->flags & TREE_SWARM);
     } else if (IS_FOUNTAIN(lev->typ)) {
-        jkey("looted", TRUE), jput((lev->flags & F_LOOTED) ? "true" : "false");
-        JBOOL("warned", lev->flags & F_WARNED);
+        json_key("looted", TRUE), json_emit((lev->flags & F_LOOTED) ? "true" : "false");
+        field_bool("warned", lev->flags & F_WARNED);
     } else if (IS_SINK(lev->typ)) {
-        jkey("pudding", TRUE), jput((lev->flags & S_LPUDDING) ? "true" : "false");
-        JBOOL("dishwasher", lev->flags & S_LDWASHER);
-        JBOOL("ring", lev->flags & S_LRING);
+        json_key("pudding", TRUE), json_emit((lev->flags & S_LPUDDING) ? "true" : "false");
+        field_bool("dishwasher", lev->flags & S_LDWASHER);
+        field_bool("ring", lev->flags & S_LRING);
     } else if ((lev->typ == STAIRS || lev->typ == LADDER)
                && (sway = stairway_at(x, y)) != 0) {
-        jkey("up", TRUE), jput(sway->up ? "true" : "false");
+        json_key("up", TRUE), json_emit(sway->up ? "true" : "false");
     }
-    jput("}}");
+    json_emit("}}");
     return jbuf;
 }
 
@@ -1409,7 +1409,7 @@ dispatch(const char *event)
 static void
 put_level_name(void)
 {
-    JSTR("level", ext_level_id(&u.uz));
+    field_str("level", ext_level_id(&u.uz));
 }
 
 int
@@ -1417,8 +1417,8 @@ ext_hook_cmd_before(const char *command)
 {
     if (!heard("cmd_before"))
         return EXT_PASS;
-    jreset();
-    jstr(command);
+    json_reset();
+    json_string(command);
     return dispatch("cmd_before");
 }
 
@@ -1428,12 +1428,12 @@ ext_hook_move(const char *event, coordxy tx, coordxy ty)
 {
     if (!heard(event))
         return EXT_PASS;
-    jreset();
-    jput("{");
+    json_reset();
+    json_emit("{");
     put_xy("from", u.ux, u.uy, TRUE);
     put_xy("to", tx, ty, FALSE);
     put_level_name();
-    jput("}");
+    json_emit("}");
     return dispatch(event);
 }
 
@@ -1442,11 +1442,11 @@ ext_hook_hero_climb(void)
 {
     if (!heard("hero_climb"))
         return EXT_PASS;
-    jreset();
-    jput("{");
+    json_reset();
+    json_emit("{");
     put_xy("at", u.ux, u.uy, TRUE);
     put_level_name();
-    jput("}");
+    json_emit("}");
     return dispatch("hero_climb");
 }
 
@@ -1455,8 +1455,8 @@ ext_hook_level_leave(void)
 {
     if (!heard("level_leave"))
         return;
-    jreset();
-    jput("null");
+    json_reset();
+    json_emit("null");
     (void) dispatch("level_leave");
 }
 
@@ -1465,18 +1465,18 @@ ext_hook_level_travel(d_level *from, boolean new_level)
 {
     if (!heard("level_travel"))
         return;
-    jreset();
-    jput("{\"from\":{");
-    jkey("dnum", TRUE), jint(from->dnum);
-    JINT("dlevel", from->dlevel);
-    jput("},\"to\":{");
-    jkey("dnum", TRUE), jint(u.uz.dnum);
-    JINT("dlevel", u.uz.dlevel);
-    JINT("x", u.ux);
-    JINT("y", u.uy);
-    jput("}");
-    JBOOL("new_level", new_level);
-    jput("}");
+    json_reset();
+    json_emit("{\"from\":{");
+    json_key("dnum", TRUE), json_int(from->dnum);
+    field_int("dlevel", from->dlevel);
+    json_emit("},\"to\":{");
+    json_key("dnum", TRUE), json_int(u.uz.dnum);
+    field_int("dlevel", u.uz.dlevel);
+    field_int("x", u.ux);
+    field_int("y", u.uy);
+    json_emit("}");
+    field_bool("new_level", new_level);
+    json_emit("}");
     (void) dispatch("level_travel");
 }
 
@@ -1485,10 +1485,10 @@ ext_hook_end_turn(void)
 {
     if (!heard("end_turn"))
         return;
-    jreset();
-    jput("{");
-    jkey("timeSpent", TRUE), jput(svc.context.move ? "true" : "false");
-    jput("}");
+    json_reset();
+    json_emit("{");
+    json_key("timeSpent", TRUE), json_emit(svc.context.move ? "true" : "false");
+    json_emit("}");
     (void) dispatch("end_turn");
     flush_screen(1);
 }
@@ -1557,16 +1557,16 @@ ext_op_monster_current(int mid)
 {
     struct monst *m = module_monster(mid);
 
-    jreset();
+    json_reset();
     if (!m) {
-        jput("null");
+        json_emit("null");
         return jbuf;
     }
     put_monster(m);
     jlen--, jbuf[jlen] = 0;
-    JINT("hp", m->mhp);
-    JINT("max_hp", m->mhpmax);
-    jput("}");
+    field_int("hp", m->mhp);
+    field_int("max_hp", m->mhpmax);
+    json_emit("}");
     return jbuf;
 }
 
@@ -2212,7 +2212,7 @@ ext_op_create_object(const char *id, const char *artifact, int quantity,
     int otyp = objtype_by_name(id), a = *artifact ? artifact_by_id(artifact) : -1;
     struct obj *o;
 
-    jreset();
+    json_reset();
     if (otyp < 0 || (*artifact && a < 0))
         return -1;
     o = mksobj(otyp, FALSE, FALSE);
@@ -2227,7 +2227,7 @@ ext_op_create_object(const char *id, const char *artifact, int quantity,
         if (exist_artifact(otyp, artiname(artinum))
             && !ext_artifact_kept(artinum)) {
             obfree(o, (struct obj *) 0);
-            jput("null");
+            json_emit("null");
             return 0;
         }
         o = oname(o, artiname(artinum), ONAME_LEVEL_DEF | ONAME_KNOW_ARTI);
@@ -2251,7 +2251,7 @@ ext_op_create_object(const char *id, const char *artifact, int quantity,
     if (o)
         put_object(o);
     else
-        jput("null");
+        json_emit("null");
     return 0;
 }
 
@@ -2538,8 +2538,8 @@ ext_op_monster_create(const char *id, int peaceful, int tame, int x, int y)
     int mndx = ext_monster_by_id(id);
     struct monst probe, *m;
 
-    jreset();
-    jput("null");
+    json_reset();
+    json_emit("null");
     if (mndx < 0 || !isok(x, y))
         return -1;
     probe = cg.zeromonst;
@@ -2559,7 +2559,7 @@ ext_op_monster_create(const char *id, int peaceful, int tame, int x, int y)
         return 0;
     }
     ext_last_mon = m;
-    jreset();
+    json_reset();
     put_monster(m);
     return 0;
 }
@@ -2604,15 +2604,15 @@ ext_op_monster_inventory(int mid)
     struct monst *m = module_monster(mid);
     struct obj *o;
 
-    jreset();
-    jput("[");
+    json_reset();
+    json_emit("[");
     if (m)
         for (o = m->minvent; o; o = o->nobj) {
             if (o != m->minvent)
-                jput(",");
+                json_emit(",");
             put_object(o);
         }
-    jput("]");
+    json_emit("]");
     return jbuf;
 }
 
@@ -2883,15 +2883,15 @@ ext_door_line(const char *line, char *buf)
     door_mark.action = 0; /* one line per mark */
     if (!heard("door_message"))
         return line;
-    jreset();
-    jput("{");
-    jkey("x", TRUE), jint(door_mark.x);
-    JINT("y", door_mark.y);
+    json_reset();
+    json_emit("{");
+    json_key("x", TRUE), json_int(door_mark.x);
+    field_int("y", door_mark.y);
     put_level_name();
-    JSTR("action", action);
-    JSTR("command", door_mark.command);
-    JSTR("message", line);
-    jput("}");
+    field_str("action", action);
+    field_str("command", door_mark.command);
+    field_str("message", line);
+    json_emit("}");
     if (dispatch("door_message") != EXT_STRING)
         return line;
     text = js_ext_query("text", 0, 0);
@@ -2908,15 +2908,15 @@ monster_event(const char *event, struct monst *m, const char *key,
 {
     if (!heard(event))
         return EXT_PASS;
-    jreset();
+    json_reset();
     put_monster(m);
     if (key) {
         jlen--, jbuf[jlen] = 0;
         if (svalue)
-            JSTR(key, svalue);
+            field_str(key, svalue);
         else
-            JINT(key, ivalue);
-        jput("}");
+            field_int(key, ivalue);
+        json_emit("}");
     }
     return dispatch(event);
 }
@@ -2980,11 +2980,11 @@ ext_hook_object_used(struct obj *o, const char *how)
 {
     if (!heard("object_used"))
         return EXT_PASS;
-    jreset();
+    json_reset();
     put_object(o);
     jlen--, jbuf[jlen] = 0;
-    JSTR("how", how);
-    jput("}");
+    field_str("how", how);
+    json_emit("}");
     return dispatch("object_used");
 }
 
@@ -3008,21 +3008,21 @@ ext_hook_pick_lock(struct obj *tool, struct obj *box, coordxy x, coordxy y)
 {
     if (!heard("pick_lock"))
         return EXT_PASS;
-    jreset();
-    jput("{");
-    jkey("tool", TRUE);
+    json_reset();
+    json_emit("{");
+    json_key("tool", TRUE);
     if (tool)
         put_object(tool);
     else
-        jput("null");
-    JSTR("target", box ? "box" : "door");
-    JINT("x", x);
-    JINT("y", y);
+        json_emit("null");
+    field_str("target", box ? "box" : "door");
+    field_int("x", x);
+    field_int("y", y);
     if (box) {
-        jkey("object", FALSE);
+        json_key("object", FALSE);
         put_object(box);
     }
-    jput("}");
+    json_emit("}");
     return dispatch("pick_lock");
 }
 
@@ -3032,7 +3032,7 @@ ext_hook_pickup(struct obj *o, long count)
 {
     if (!heard("pickup"))
         return;
-    jreset();
+    json_reset();
     put_object_n(o, count);
     (void) dispatch("pickup");
 }
