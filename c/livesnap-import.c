@@ -4,7 +4,7 @@
  * The mirror of c/livesnap.c: each read_* function here takes back what
  * the put_* function of the same name there writes.  A resumed game starts
  * like a restored one (sys/unix/unixmain.c): instead of reading a save
- * file, ext_livesnap_import() rebuilds NetHack's structures from the
+ * file, livesnap_import() rebuilds NetHack's structures from the
  * record, in the order restore.c's dorecover() rebuilds them from a file:
  *
  *   1. the static set-up newgame() does (object and dungeon tables, role,
@@ -30,7 +30,7 @@
 
 #define IMPORT_PATH "/nh/livesnap-import.json"
 
-extern void ext_set_worm(struct monst *, const coord *, int, long); /* worm.c */
+extern void livesnap_set_worm(struct monst *, const coord *, int, long); /* worm.c */
 
 /* ---- JSON reading ------------------------------------------------------ */
 
@@ -1423,8 +1423,8 @@ link_hero(struct jv *h)
 
 /* ---- 8, 9: a level document ---------------------------------------------- */
 
-extern void ext_hero_track(int *count, int *next, coord **slots); /* track.c */
-extern void ext_set_hero_track(int count, int next);               /* track.c */
+extern void livesnap_hero_track(int *count, int *next, coord **slots); /* track.c */
+extern void livesnap_set_hero_track(int count, int next);               /* track.c */
 extern int ext_op_set_description(int, int, const char *, int, int); /* ext.c */
 extern const struct symparse loadsyms[];
 
@@ -1908,7 +1908,7 @@ read_map_descriptions(struct jv *ext)
     }
 }
 
-extern NhRegion *ext_add_gas_cloud(NhRect *, int, int);   /* region.c */
+extern NhRegion *livesnap_add_gas_cloud(NhRect *, int, int);   /* region.c */
 
 /* 9.7: the level's gas clouds, in table order; `moves` is when the level
    was last active (expirationMove is that plus the time to live) */
@@ -1931,7 +1931,7 @@ read_regions(struct jv *regions, struct jv *order, long moves)
             rr[k].lx = get_int(x, "lowX"), rr[k].hx = get_int(x, "highX");
             rr[k].ly = get_int(x, "lowY"), rr[k].hy = get_int(x, "highY");
         }
-        reg = ext_add_gas_cloud(rr, jlen(rects), get_int(r, "damage"));
+        reg = livesnap_add_gas_cloud(rr, jlen(rects), get_int(r, "damage"));
         free(rr);
         s = get_str(a, "kind");
         reg->attach_2_u = s && !strcmp(s, "hero");
@@ -2016,7 +2016,7 @@ read_worms(struct jv *worms)
             segs[k].x = (coordxy) jnum(json_element(json_element(sg, k), 0));
             segs[k].y = (coordxy) jnum(json_element(json_element(sg, k), 1));
         }
-        ext_set_worm(m, segs, n, get_long(w, "nextGrowthMove"));
+        livesnap_set_worm(m, segs, n, get_long(w, "nextGrowthMove"));
     }
 }
 
@@ -2061,18 +2061,18 @@ read_level(struct jv *L)
         gm.max_regions = cap;
     }
     read_regions(json_member(ents, "regions"), json_member(ord, "regions"), get_long(L, "lastActiveMove"));
-    ext_hero_track(&count, &next, &slots);
+    livesnap_hero_track(&count, &next, &slots);
     for (i = 0; i < 100; i++) {
         slots[i].x = (coordxy) jnum(json_element(json_element(json_member(track, "slots"), i), 0));
         slots[i].y = (coordxy) jnum(json_element(json_element(json_member(track, "slots"), i), 1));
     }
-    ext_set_hero_track(get_int(track, "count"), get_int(track, "nextIndex"));
+    livesnap_set_hero_track(get_int(track, "count"), get_int(track, "nextIndex"));
     read_light_sources(json_member(ents, "lightSources"), json_member(ord, "lightSources"));
 }
 
 /* ---- 4.2-4.6: identity, time, RNG, player, gameplay flags ----------------- */
 
-extern isaac64_ctx *ext_rng_context(int which);   /* rnd.c: 0 core, 1 disp */
+extern isaac64_ctx *livesnap_rng_context(int which);   /* rnd.c: 0 core, 1 disp */
 
 static void
 read_identity(struct jv *v)
@@ -2677,9 +2677,9 @@ read_knowledge(struct jv *k, struct jv *overlays)
 
 /* ---- 11.3: progress ------------------------------------------------------------ */
 
-extern void ext_set_artifact_bits(int, const boolean *);   /* artifact.c */
-extern void ext_set_oracles(const int *, int);              /* rumors.c */
-extern void ext_set_artifact_discovered(int, int);
+extern void livesnap_set_artifact_bits(int, const boolean *);   /* artifact.c */
+extern void livesnap_set_oracles(const int *, int);              /* rumors.c */
+extern void livesnap_set_artifact_discovered(int, int);
 
 static void
 read_progress(struct jv *p)
@@ -2725,11 +2725,11 @@ read_progress(struct jv *p)
         for (b = 0; b < 9; b++)
             bits[b] = get_bool(&arts->v[i], bit_names[b]);
         if (a > 0)
-            ext_set_artifact_bits(a, bits);
+            livesnap_set_artifact_bits(a, bits);
     }
     v = json_member(p, "artifactDiscoveryOrder");
     for (i = 0; i < NROFARTIFACTS + EXT_MAX_ARTS; i++)
-        ext_set_artifact_discovered(i, i < jlen(v) ? artifact_of(jstr(json_element(v, i)))
+        livesnap_set_artifact_discovered(i, i < jlen(v) ? artifact_of(jstr(json_element(v, i)))
                                                    : 0);
     for (i = 0; i < jlen(vit); i++) {
         int mndx = mndx_of(vit->keys[i]);
@@ -2760,7 +2760,7 @@ read_progress(struct jv *p)
             idx[i] = !key ? -1 : !strcmp(key, "scornful oracle") ? 0
                      : !strncmp(key, "oracle ", 7) ? atoi(key + 7) : -1;
         }
-        ext_set_oracles(idx, jlen(v));
+        livesnap_set_oracles(idx, jlen(v));
         free(idx);
     }
     k = json_member(p, "immediateKiller");
@@ -2807,11 +2807,11 @@ read_fruits(struct jv *fruits)
 /* ---- 12.1: command context ------------------------------------------------ */
 
 /* the function statics a record carries (livesnap.c keeps them) */
-extern long ext_ate_brains, ext_pickmovetime, ext_msgmv, ext_do_not_annoy;
-extern unsigned ext_save_hs;
-extern boolean ext_saved_hs, ext_clockwise, ext_whatdoes_once;
-extern int ext_mvl_change;
-extern void ext_wish_history_put(const char *);   /* zap.c */
+extern long livesnap_ate_brains, livesnap_pickmovetime, livesnap_msgmv, livesnap_do_not_annoy;
+extern unsigned livesnap_save_hs;
+extern boolean livesnap_saved_hs, livesnap_clockwise, livesnap_whatdoes_once;
+extern int livesnap_mvl_change;
+extern void livesnap_wish_history_put(const char *);   /* zap.c */
 
 static unsigned
 oid_of(struct jv *v)
@@ -2962,9 +2962,9 @@ read_command_context(struct jv *c)
     gf.followmsg = get_long(c, "lastShopkeeperFollowMessageMove");
     gb.bhitpos.x = get_x(c, "lastHitPosition"), gb.bhitpos.y = get_y(c, "lastHitPosition");
     gd.disintegested = get_bool(c, "lastMonsterCorpseDestroyed");
-    ext_saved_hs = json_member(c, "savedMealHungerCategory")->t == 's';
-    ext_save_hs = ext_saved_hs ? hunger_of(get_str(c, "savedMealHungerCategory")) : 0;
-    ext_pickmovetime = get_long(c, "lastShopkeeperPickComplaintMove");
+    livesnap_saved_hs = json_member(c, "savedMealHungerCategory")->t == 's';
+    livesnap_save_hs = livesnap_saved_hs ? hunger_of(get_str(c, "savedMealHungerCategory")) : 0;
+    livesnap_pickmovetime = get_long(c, "lastShopkeeperPickComplaintMove");
     iflags.defer_decor = get_bool(c, "deferredDecorPending");
     go.oldcap = key_index(LSK_BURDEN, get_str(c, "lastReportedBurden"));
     if (go.oldcap < 0)
@@ -2979,13 +2979,13 @@ read_command_context(struct jv *c)
 
     /* align_shift()'s monster weighting cache (makemon.c) */
     {
-        extern long ext_align_oldmoves;
-        extern s_level *ext_align_lev;
+        extern long livesnap_align_oldmoves;
+        extern s_level *livesnap_align_lev;
         d_level lev;
 
-        ext_align_oldmoves = get_long(c, "monsterAlignmentCacheMove");
+        livesnap_align_oldmoves = get_long(c, "monsterAlignmentCacheMove");
         level_of(json_member(c, "monsterAlignmentCacheSpecialLevel"), &lev);
-        ext_align_lev = lev.dlevel ? Is_special(&lev) : (s_level *) 0;
+        livesnap_align_lev = lev.dlevel ? Is_special(&lev) : (s_level *) 0;
     }
 
     /* the command a repeat (^A) replays */
@@ -3021,9 +3021,9 @@ read_command_context(struct jv *c)
 
 /* ---- 12.2: history ---------------------------------------------------------- */
 
-extern void ext_restore_message_history(const char *const *, const long *, int,
+extern void livesnap_restore_message_history(const char *const *, const long *, int,
                                         boolean, int);    /* topl.c */
-extern void ext_set_toplines_move(long);
+extern void livesnap_set_toplines_move(long);
 
 static void
 read_history(struct jv *h)
@@ -3048,34 +3048,34 @@ read_history(struct jv *h)
         texts[i] = (s = get_str(v, "text")) ? s : "";
         moves[i] = json_member(v, "move")->t == 'z' ? -1L : get_long(v, "move");
     }
-    ext_restore_message_history(texts, moves, n, get_bool(h, "oldestAtNextWrite"),
+    livesnap_restore_message_history(texts, moves, n, get_bool(h, "oldestAtNextWrite"),
                                 get_int(h, "messageRecallOffset"));
     free(texts), free(moves);
     gt.toplines[0] = 0;
     if (pend->t == 'o') {
         Strcpy(gt.toplines, (s = get_str(pend, "text")) ? s : "");
-        ext_set_toplines_move(json_member(pend, "move")->t == 'z' ? -1L
+        livesnap_set_toplines_move(json_member(pend, "move")->t == 'z' ? -1L
                                                        : get_long(pend, "move"));
     }
     Strcpy(gp.prevmsg, (s = get_str(h, "repeatSuppressionMessage")) ? s : "");
     i = key_index_in(kinds, SIZE(kinds), get_str(h, "lastMessageKind"));
     iflags.last_msg = i < 0 ? PLNMSG_UNKNOWN : i;
     gl.last_hider = oid_of(json_member(h, "lastHidingMonster"));
-    ext_whatdoes_once = get_bool(h, "whatDoesIntroShown");
+    livesnap_whatdoes_once = get_bool(h, "whatDoesIntroShown");
     if (get_bool(h, "versionInformationInitialized"))
         (void) get_lua_version();
     gs.simple_options_help = get_bool(h, "simpleOptionsHelpEnabled");
     gw.warn_obj_cnt = get_int(h, "warningArtifactVisibleMonsterCount");
     ga.A_first_hint = get_int(h, "autoSelectHintWithoutConfirmationCount");
     ga.A_second_hint = get_int(h, "autoSelectHintWithConfirmationCount");
-    ext_do_not_annoy = get_long(h, "returningWeaponMessageCooldownMove");
-    ext_msgmv = get_long(h, "elementalSiegeMessageCooldownMove");
-    ext_clockwise = (s = get_str(h, "nextCleaverSweepDirection"))
+    livesnap_do_not_annoy = get_long(h, "returningWeaponMessageCooldownMove");
+    livesnap_msgmv = get_long(h, "elementalSiegeMessageCooldownMove");
+    livesnap_clockwise = (s = get_str(h, "nextCleaverSweepDirection"))
                     && !strcmp(s, "clockwise");
     s = get_str(h, "pendingDelayedShapeChange");
-    ext_mvl_change = !s ? 0 : !strcmp(s, "polymorph") ? 1
+    livesnap_mvl_change = !s ? 0 : !strcmp(s, "polymorph") ? 1
                      : !strcmp(s, "lycanthropy") ? 2 : 0;
-    ext_ate_brains = get_long(h, "lastCannibalismCheckMove");
+    livesnap_ate_brains = get_long(h, "lastCannibalismCheckMove");
     i = key_index(LSK_TERRAIN, get_str(h, "lastMentionedDecor"));
     iflags.prev_decor = i < 0 ? STONE : i;
     for (i = 0; i < jlen(log); i++) {
@@ -3087,7 +3087,7 @@ read_history(struct jv *h)
         gamelog_add(fl, get_long(v, "move"), (s = get_str(v, "text")) ? s : "");
     }
     for (i = 0; i < jlen(json_member(h, "wishHistory")); i++)
-        ext_wish_history_put(jstr(json_element(json_member(h, "wishHistory"), i)));
+        livesnap_wish_history_put(jstr(json_element(json_member(h, "wishHistory"), i)));
 }
 
 /* ---- timers ---------------------------------------------------------------- */
@@ -3194,10 +3194,10 @@ read_global_entities(struct jv *g)
 
 /* ---- the bundle ------------------------------------------------------------- */
 
-extern void ext_livesnap_capture_level(long);           /* livesnap.c */
-extern void ext_livesnap_shift_pet_times(long);         /* livesnap.c */
-extern void ext_quest_text_load(void);                  /* questpgr.c */
-extern void ext_show_message(const char *, boolean);   /* topl.c */
+extern void livesnap_capture_level(long);           /* livesnap.c */
+extern void livesnap_shift_pet_times(long);         /* livesnap.c */
+extern void livesnap_quest_text_load(void);                  /* questpgr.c */
+extern void livesnap_show_message(const char *, boolean);   /* topl.c */
 extern void ext_restore_reflections(void);              /* ext.c */
 
 static struct jv rec;     /* the session record */
@@ -3327,7 +3327,7 @@ static boolean pending;    /* a record waits to be resumed */
    be resumed; if so, it names the hero (no name prompt; the lock file goes
    by the name) */
 boolean
-ext_livesnap_import_begin(void)
+livesnap_import_begin(void)
 {
     FILE *f = fopen(IMPORT_PATH, "r");
     long n;
@@ -3350,14 +3350,14 @@ ext_livesnap_import_begin(void)
 }
 
 boolean
-ext_livesnap_pending(void)
+livesnap_pending(void)
 {
     return pending;
 }
 
 /* Rebuild the game of the record (see the top of this file). */
 void
-ext_livesnap_import(void)
+livesnap_import(void)
 {
     struct jv *game = json_member(&rec, "game"), *parts = json_member(game, "parts"),
               *man = json_member(game, "manifest"), *g = json_member(parts, "global"),
@@ -3415,7 +3415,7 @@ ext_livesnap_import(void)
     read_history(json_member(g, "history"));
     iflags.undo = get_bool(json_member(&rec, "settings"), "historyEnabled");
     if (get_bool(json_member(json_member(g, "scriptState"), "data"), "questTextLoaded"))
-        ext_quest_text_load();
+        livesnap_quest_text_load();
     here = u.uz;
 
     /* 3. the other levels, each built and written to its level file */
@@ -3437,10 +3437,10 @@ ext_livesnap_import(void)
         read_timers(timers, queue, taken, id);
         gb.billobjs = level_bills(g, ledger);
         svo.omoves = get_long(L, "lastActiveMove");
-        ext_livesnap_capture_level(svo.omoves); /* as a restore keeps it */
+        livesnap_capture_level(svo.omoves); /* as a restore keeps it */
         /* as the move the level was left at, once savelev makes them
            relative to this one */
-        ext_livesnap_shift_pet_times(svm.moves - svo.omoves);
+        livesnap_shift_pet_times(svm.moves - svo.omoves);
         if (!(nhfp = create_levelfile(ledger, whynot)))
             panic("livesnap import: %s", whynot);
         nhfp->mode = WRITING | FREEING;
@@ -3492,11 +3492,11 @@ ext_livesnap_import(void)
     bot();
     read_status_time(json_member(pres, "statusTimeShown"));
     mw = json_member(pres, "messageWindow");
-    ext_show_message(jstr(json_element(json_member(mw, "currentMessages"), 0)),
+    livesnap_show_message(jstr(json_element(json_member(mw, "currentMessages"), 0)),
                      get_bool(mw, "requiresAcknowledgement"));
     curs_on_u();
 
     /* 5. the PRNG states, last: nothing above counts */
-    read_rng_stream(json_member(json_member(g, "rng"), "core"), ext_rng_context(0));
-    read_rng_stream(json_member(json_member(g, "rng"), "display"), ext_rng_context(1));
+    read_rng_stream(json_member(json_member(g, "rng"), "core"), livesnap_rng_context(0));
+    read_rng_stream(json_member(json_member(g, "rng"), "display"), livesnap_rng_context(1));
 }

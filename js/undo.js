@@ -37,6 +37,15 @@ const isDigit = (code) => code >= 0x30 && code <= 0x39;
 
 // ── Memory: the pages a move changed ──
 
+// Whether the 4 KB page at `at` is the same in both byte arrays.  Node
+// compares it natively; a browser compares it word by word.
+function samePage(a, b, at) {
+    if (globalThis.Buffer) return Buffer.compare(a.subarray(at, at + PAGE), b.subarray(at, at + PAGE)) === 0;
+    const x = new Int32Array(a.buffer, at, WORDS_PER_PAGE), y = new Int32Array(b.buffer, at, WORDS_PER_PAGE);
+    for (let i = 0; i < WORDS_PER_PAGE; i++) if (x[i] !== y[i]) return false;
+    return true;
+}
+
 class MemoryHistory {
     constructor(M) {
         this.M = M;
@@ -65,19 +74,12 @@ class MemoryHistory {
         const memory = this.M.HEAPU8;
         this.size = Math.max(this.size, this.inUse());
         this.growShadow(this.size);
-        const now = new Int32Array(memory.buffer, 0, this.size / 4);
-        const then = new Int32Array(this.shadow.buffer, 0, this.size / 4);
         const changes = [];
-        for (let page = this.start / 4; page < now.length; page += WORDS_PER_PAGE) {
-            for (let i = page, end = page + WORDS_PER_PAGE; i < end; i++) {
-                if (now[i] !== then[i]) {
-                    const at = page * 4;
-                    const after = memory.slice(at, at + PAGE);
-                    changes.push({ at, before: this.shadow.slice(at, at + PAGE), after });
-                    this.shadow.set(after, at);
-                    break;
-                }
-            }
+        for (let at = this.start; at < this.size; at += PAGE) {
+            if (samePage(memory, this.shadow, at)) continue;
+            const after = memory.slice(at, at + PAGE);
+            changes.push({ at, before: this.shadow.slice(at, at + PAGE), after });
+            this.shadow.set(after, at);
         }
         return changes;
     }
@@ -354,7 +356,8 @@ export class UndoSession {
                 this.count = new TypedCount(this.numberPad());
                 if (isDigit(code)) this.count.digits += String.fromCharCode(code);
             } else if (code === KEY_EXTENDED) {
-                this.typingExtended = true;   // it may turn out to be #undo, #redo or a cancel
+                this.typingExtended = true;   // it may turn out to be #undo, #redo or a cancel,
+                this.startMove();             // which jump() takes back with the move's memory
             } else {
                 this.startMove();
             }
@@ -364,6 +367,7 @@ export class UndoSession {
             } else if (code === KEY_EXTENDED) {
                 this.count = null;            // a count before '#' is ignored (3#undo is #undo)
                 this.typingExtended = true;
+                this.startMove();
             } else {
                 this.count = null;            // the count belongs to a command after all
                 this.startMove();
@@ -418,7 +422,6 @@ export class UndoSession {
             return true;
         }
         // Any other line is a move (#undo 0 is an unknown extended command).
-        this.startMove();
         return false;
     }
 

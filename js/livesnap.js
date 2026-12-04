@@ -6,8 +6,8 @@
 // wasm2js/nethack-c.js), so the record is written from and read back into the
 // C structures themselves, by C code compiled into the same file:
 //
-//   c/livesnap.c         export: ext_livesnap_export()
-//   c/livesnap-import.c  import: ext_livesnap_import()
+//   c/livesnap.c         export: livesnap_export()
+//   c/livesnap-import.c  import: livesnap_import()
 //   c/livesnap-tables.*  the ruleset's keys (object, monster, property,
 //                           skill, terrain ... names), generated from the
 //                           kit's registry by c/gen-livesnap-tables.mjs;
@@ -20,7 +20,7 @@
 // Export (session.exportLivesnap, at a command boundary: parse() waiting
 // for the next command key)
 //
-//   ext_livesnap_export() returns the bundle as JSON text.  Each put_*
+//   livesnap_export() returns the bundle as JSON text.  Each put_*
 //   function writes one record of FIELDS.md, reading NetHack's globals:
 //   put_global_document() (identity, time, the core and display ISAAC64
 //   streams word by word, player, gameplay flags, the hero from `u` with
@@ -34,12 +34,12 @@
 //   message window rows as the screen shows them).  IDs follow FIELDS.md:
 //   monster:<m_id>, object:<o_id>, room:<rooms[] slot>, level:<ledger>.
 //   The current level is read live.  Every other level is written when the
-//   hero leaves it (goto_level() calls ext_livesnap_leave_level() just
+//   hero leaves it (goto_level() calls livesnap_leave_level() just
 //   before savelev()), because its level file does not change while he is
 //   away; the export repeats that text.  A few facts NetHack keeps in
 //   function statics (align_shift()'s monster weighting cache, the
 //   cannibalism and boulder-message moves, the cleaver's swing ...) are
-//   kept at file scope in this build (`#define x ext_x` at each site) so a
+//   kept at file scope in this build (`#define x livesnap_x` at each site) so a
 //   record can carry them.  Here the envelope gets the launch config (only
 //   the enabled modules' sources), settings.historyEnabled (the `undo`
 //   option), the modules extension (each enabled module's api.state, kept
@@ -53,8 +53,8 @@
 //   field a record left at its schema default, so the C reads complete
 //   records.  The engine writes the record to /nh/livesnap-import.json and
 //   starts the game; where NetHack would restore a save file
-//   (sys/unix/unixmain.c), ext_livesnap_import_begin() names the hero from
-//   it (no name prompt) and ext_livesnap_import() rebuilds the game in the
+//   (sys/unix/unixmain.c), livesnap_import_begin() names the hero from
+//   it (no name prompt) and livesnap_import() rebuilds the game in the
 //   order dorecover() rebuilds one from a file:
 //
 //     1. newgame()'s static set-up: object and dungeon tables, role,
@@ -75,7 +75,7 @@
 //        rebuilding counts: an import draws no PRNG calls.
 //
 //   The game then goes on from the same command boundary
-//   (ext_moveloop_resumed() in allmain.c enters moveloop_core() at its
+//   (livesnap_resume_moveloop() in allmain.c enters moveloop_core() at its
 //   rhack() call), with none of a restore's arrival messages or effects.
 //   The observation has rng: [] and animationFrames: [], and the undo
 //   history starts fresh at the restored point.
@@ -89,7 +89,7 @@ const MODULES = 'ai.mazesofmenace.phase2.modules.v1';
 // The record of `engine`'s game, which is at a command boundary.
 export function exportSession(engine) {
     const { M, config, extensions: host } = engine;
-    const game = JSON.parse(M.UTF8ToString(M._ext_livesnap_export()));
+    const game = JSON.parse(M.UTF8ToString(M._livesnap_export()));
     if (host.loaded.length) game.parts.global.extensions[MODULES] = modulesExtension(M, host);
     game.manifest.requirements = requirements(game);
     return {
@@ -126,7 +126,7 @@ function modulesExtension(M, host) {
             namespace: exports.content?.namespace ?? null,
         })),
         moduleState: Object.fromEntries(host.loaded.map(({ mod, index }) => [mod.id, host.readState(index)])),
-        ...JSON.parse(M.UTF8ToString(M._ext_livesnap_types())),
+        ...JSON.parse(M.UTF8ToString(M._livesnap_module_types())),
     };
 }
 

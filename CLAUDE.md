@@ -58,12 +58,12 @@ The game is the reference C, compiled to plain JavaScript
   bundle from the C structures (the current level live, other levels as
   they were left, kept by goto_level); `c/livesnap-import.c` rebuilds a
   game from one in place of a save file (unixmain.c), then resumes at the
-  command boundary (allmain.c `ext_moveloop_resumed`). Ruleset keys:
+  command boundary (allmain.c `livesnap_resume_moveloop`). Ruleset keys:
   `c/livesnap-tables.{h,c}` from `node c/gen-livesnap-tables.mjs`.
   `js/livesnap.js`: the session envelope, the module extension, schema
   defaults filled in before import, and the config check that refuses a
   record. Function statics a record carries are kept at file scope in the
-  JS build (`#define x ext_x` at each site).
+  JS build (`#define x livesnap_x` at each site).
 - `c/ext.c` + `js/extensions.js`: the JavaScript extension host
   (phase2/extensions/API.md; Quendor). Module types are appended after
   NUMMONS / NUM_OBJECTS (`EXT_NMONS`, `EXT_NOBJS`; room for

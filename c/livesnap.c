@@ -6,13 +6,13 @@
  * per generated level (map, rooms, monsters, objects, traps ...), and the
  * presentation part (what the message window and map show).
  *
- * ext_livesnap_export() writes the "game" bundle of a record as JSON text,
+ * livesnap_export() writes the "game" bundle of a record as JSON text,
  * reading NetHack's own structures; FIELDS.md names each wire field and the
  * C member it comes from, and the comments below cite its sections.  Keys
  * of the ruleset (object, monster, property, skill names ...) come from
  * livesnap-tables.{h,c}, generated from the kit's registry.  The current
  * level is read live; every other level is written when the hero leaves it
- * (goto_level() calls ext_livesnap_leave_level() before savelev()), as its
+ * (goto_level() calls livesnap_leave_level() before savelev()), as its
  * level file keeps it unchanged until he comes back.
  *
  * js/livesnap.js wraps the bundle into the session record;
@@ -33,7 +33,7 @@
 
 /* State NetHack keeps in function-static or file-static variables that a
    Livesnap record carries (sections 12.1, 12.2); collected here. */
-struct ext_statics {
+struct livesnap_statics {
     int mkobj_trap_warnings;
     unsigned last_boulder_oid;
     long last_boulder_move, noise_move, wail_move, shk_follow_move,
@@ -54,7 +54,7 @@ static const char *hunger_key(int);
 static const char *level_name(int);
 static void put_price_bounds(int);
 static void put_level_memory(mapseen *);
-static const char *ext_oracle_key(int);
+static const char *oracle_key(int);
 static void put_trait_set(const char *, unsigned long);
 static void put_prize(const char *, unsigned, int);
 static void put_lock_attempt(void);
@@ -66,18 +66,18 @@ static void put_terrain_flag_state(int, int);
 static const char *const engraving_types[] = { "", "dust", "engraving",
                                                 "burn", "mark", "blood",
                                                 "headstone" };
-static unsigned long long ext_game_seed(void);
-static boolean ext_plane_bubble_up(void);
-extern boolean ext_quest_text_loaded(void);   /* questpgr.c */
-static const char *ext_message_window_text(void);
-static struct ext_statics *ext_statics(void);
-extern long ext_align_oldmoves;
-extern s_level *ext_align_lev;
-extern int ext_worm_segments(int, coord *, int, long *);  /* worm.c */
-extern int ext_oracle_index(int);                         /* rumors.c */
-extern NhRegion *ext_region(int);                       /* region.c */
+static unsigned long long game_seed(void);
+static boolean plane_bubble_up(void);
+extern boolean livesnap_quest_text_loaded(void);   /* questpgr.c */
+static const char *message_window_text(void);
+static struct livesnap_statics *livesnap_statics(void);
+extern long livesnap_align_oldmoves;
+extern s_level *livesnap_align_lev;
+extern int livesnap_worm_segments(int, coord *, int, long *);  /* worm.c */
+extern int livesnap_oracle_index(int);                         /* rumors.c */
+extern NhRegion *livesnap_region(int);                       /* region.c */
 extern int ext_like_otyp(int);                 /* ext.c */
-extern void ext_put_level_extensions(void);    /* ext.c: map descriptions */
+static void put_map_descriptions(void);
 extern int ext_like_mndx(int), ext_added_type(int, int); /* ext.c */
 
 /* ---- JSON writing ------------------------------------------------------ */
@@ -335,8 +335,8 @@ value_level(d_level *lev)
 
 /* ---- 4.2-4.5: identity, time, RNG, player ----------------------------- */
 
-extern isaac64_ctx *ext_rng_context(int which);   /* rnd.c: 0 core, 1 disp */
-extern long ext_branch_count(void);                /* dungeon.c */
+extern isaac64_ctx *livesnap_rng_context(int which);   /* rnd.c: 0 core, 1 disp */
+extern long livesnap_branch_count(void);                /* dungeon.c */
 
 static void
 put_identity(void)
@@ -347,7 +347,7 @@ put_identity(void)
     field_int64("nextEntity", svc.context.ident);
     field_int64("nextTimer", svt.timer_id);
     field_int64("nextLightSource", svc.context.ident);
-    field_int64("nextDungeonBranch", ext_branch_count());
+    field_int64("nextDungeonBranch", livesnap_branch_count());
     field_int64("heroSequence", gh.hero_seq);
     end_map();
 }
@@ -399,7 +399,7 @@ put_rng_stream(const char *name, isaac64_ctx *c)
     end_map();
 }
 
-extern void ext_fresh_rng(isaac64_ctx *);   /* rnd.c: seeded, untouched */
+extern void livesnap_fresh_rng(isaac64_ctx *);   /* rnd.c: seeded, untouched */
 
 static void
 put_rng(void)
@@ -408,9 +408,9 @@ put_rng(void)
 
     key("rng");
     begin_map();
-    put_rng_stream("core", ext_rng_context(0));
-    put_rng_stream("display", ext_rng_context(1));
-    ext_fresh_rng(&fresh);
+    put_rng_stream("core", livesnap_rng_context(0));
+    put_rng_stream("display", livesnap_rng_context(1));
+    livesnap_fresh_rng(&fresh);
     put_rng_stream("lua", &fresh);
     end_map();
 }
@@ -453,7 +453,7 @@ put_player(void)
     field_str("catName", gc.catname);
     field_str("horseName", gh.horsename);
     field_str("fruitName", svp.pl_fruit);
-    Sprintf(seed, "%llu", (unsigned long long) ext_game_seed());
+    Sprintf(seed, "%llu", (unsigned long long) game_seed());
     field_str("gameSeed", seed);
     end_map();
 }
@@ -2326,7 +2326,7 @@ put_map(void)
 
 /* ---- 8, 9: a level document (the current level's globals) ---------------- */
 
-extern void ext_hero_track(int *count, int *next, coord **slots); /* track.c */
+extern void livesnap_hero_track(int *count, int *next, coord **slots); /* track.c */
 
 static void
 put_rect(const char *k, int lx, int ly, int hx, int hy)
@@ -2456,7 +2456,7 @@ put_regions(void)
 
     key("regions");
     begin_map();
-    for (i = 0; (r = ext_region(i)) != 0; i++) {
+    for (i = 0; (r = livesnap_region(i)) != 0; i++) {
         Sprintf(b, "region:%d", i + 1);
         key(b);
         begin_map();
@@ -2520,7 +2520,7 @@ put_worms(void)
     key("worms");
     begin_map();
     for (i = 1; i < MAX_NUM_WORMS; i++) {
-        if ((n = ext_worm_segments(i, segs, SIZE(segs), &grow)) < 0)
+        if ((n = livesnap_worm_segments(i, segs, SIZE(segs), &grow)) < 0)
             continue;
         for (m = fmon; m && m->wormno != i; m = m->nmon)
             continue;
@@ -2775,7 +2775,7 @@ put_level_document(void)
     end_list();
     key("regions");
     begin_list();
-    for (i = 0; ext_region(i); i++)
+    for (i = 0; livesnap_region(i); i++)
         value_id("region", i + 1);
     end_list();
     key("lightSources");
@@ -2787,7 +2787,7 @@ put_level_document(void)
     key("worms");
     begin_list();
     for (i = 1; i < MAX_NUM_WORMS; i++)
-        if (ext_worm_segments(i, (coord *) 0, 0, &wgrow) >= 0)
+        if (livesnap_worm_segments(i, (coord *) 0, 0, &wgrow) >= 0)
             value_id("worm", i);
     end_list();
     end_map();
@@ -2807,7 +2807,7 @@ put_level_document(void)
         end_map();
     }
     end_list();
-    ext_hero_track(&count, &next, &slots);
+    livesnap_hero_track(&count, &next, &slots);
     key("heroTrack");
     begin_map();
     field_int("capacity", 100);
@@ -2827,7 +2827,7 @@ put_level_document(void)
     end_map();
     key("extensions");
     begin_map();
-    ext_put_level_extensions();
+    put_map_descriptions();
     end_map();
     end_map();
 }
@@ -3052,7 +3052,7 @@ put_dungeon_state(void)
     key("wizardTower2"), value_level(&wiz2_level);
     key("wizardTower3"), value_level(&wiz3_level);
     end_map();
-    field_str("planeBubbleTraversal", ext_plane_bubble_up() ? "forward" : "reverse");
+    field_str("planeBubbleTraversal", plane_bubble_up() ? "forward" : "reverse");
     key("invocationPosition");
     if (svi.inv_pos.x)
         value_coord(svi.inv_pos.x, svi.inv_pos.y);
@@ -3145,8 +3145,8 @@ put_knowledge(void)
 
 /* ---- 11.3: progress ----------------------------------------------------- */
 
-extern void ext_artifact_bits(int, boolean *); /* artifact.c: the 9 bits */
-extern int ext_artifact_discovered(int);       /* artidisco[i], or 0 */
+extern void livesnap_artifact_bits(int, boolean *); /* artifact.c: the 9 bits */
+extern int livesnap_artifact_discovered(int);       /* artidisco[i], or 0 */
 
 static void
 put_progress(void)
@@ -3197,7 +3197,7 @@ put_progress(void)
         boolean bits[9];
         int b;
 
-        ext_artifact_bits(i, bits);
+        livesnap_artifact_bits(i, bits);
         key(ls_artifact_key(i));
         begin_map();
         for (b = 0; b < 9; b++)
@@ -3207,8 +3207,8 @@ put_progress(void)
     end_map();
     key("artifactDiscoveryOrder");
     begin_list();
-    for (i = 0; ext_artifact_discovered(i); i++)
-        value_str(ls_artifact_key(ext_artifact_discovered(i)));
+    for (i = 0; livesnap_artifact_discovered(i); i++)
+        value_str(ls_artifact_key(livesnap_artifact_discovered(i)));
     end_list();
     key("monsterVitality");
     begin_map();
@@ -3226,12 +3226,12 @@ put_progress(void)
         end_map();
     }
     end_map();
-    /* by their place in the oracle file (rumors.c ext_oracle_index) */
+    /* by their place in the oracle file (rumors.c livesnap_oracle_index) */
     key("remainingOracles");
     begin_list();
     if (svo.oracle_cnt && svo.oracle_loc)
         for (i = 0; i < (int) svo.oracle_cnt; i++)
-            value_str(ext_oracle_key(ext_oracle_index(i)));
+            value_str(oracle_key(livesnap_oracle_index(i)));
     end_list();
     field_str("castleTune", svt.tune);
     key("immediateKiller");
@@ -3343,7 +3343,7 @@ static void
 put_command_context(void)
 {
     struct context_info *c = &svc.context;
-    struct ext_statics *st = ext_statics();
+    struct livesnap_statics *st = livesnap_statics();
     struct _cmd_queue *q;
     char b[8];
 
@@ -3566,10 +3566,10 @@ put_command_context(void)
     field_bool("deferredDecorPending", st->deferred_decor);
     /* align_shift()'s cache, read only in the move it was made (FIELDS.md
        12.1: a cache from an earlier move is written as move 0, no level) */
-    if (ext_align_oldmoves == svm.moves) {
-        field_int64("monsterAlignmentCacheMove", ext_align_oldmoves);
+    if (livesnap_align_oldmoves == svm.moves) {
+        field_int64("monsterAlignmentCacheMove", livesnap_align_oldmoves);
         key("monsterAlignmentCacheSpecialLevel");
-        value_level(ext_align_lev ? &ext_align_lev->dlevel : (d_level *) 0);
+        value_level(livesnap_align_lev ? &livesnap_align_lev->dlevel : (d_level *) 0);
     } else {
         field_int64("monsterAlignmentCacheMove", 0);
         field_null("monsterAlignmentCacheSpecialLevel");
@@ -3589,9 +3589,9 @@ put_command_context(void)
 
 /* ---- 12.2: history ------------------------------------------------------ */
 
-extern int ext_message_history(const char ***texts, long **moves, int *count,
+extern int livesnap_message_history(const char ***texts, long **moves, int *count,
                                boolean *wrapped);   /* topl.c */
-extern long ext_toplines_move(void);
+extern long livesnap_toplines_move(void);
 
 static void
 put_message(const char *text, long move)
@@ -3613,11 +3613,11 @@ put_history(void)
     int i, n;
     boolean wrapped;
     struct gamelog_line *gl_;
-    struct ext_statics *st = ext_statics();
+    struct livesnap_statics *st = livesnap_statics();
 
     key("history");
     begin_map();
-    (void) ext_message_history(&texts, &moves, &n, &wrapped);
+    (void) livesnap_message_history(&texts, &moves, &n, &wrapped);
     key("messages");
     begin_list();
     for (i = 0; i < n; i++)
@@ -3625,7 +3625,7 @@ put_history(void)
     end_list();
     key("pendingMessage");
     if (*gt.toplines)
-        put_message(gt.toplines, ext_toplines_move());
+        put_message(gt.toplines, livesnap_toplines_move());
     else
         value_null();
     field_int("messageRecallOffset", st->msg_recall_offset);
@@ -3807,7 +3807,7 @@ put_level_memory(mapseen *ms)
 }
 
 static const char *
-ext_oracle_key(int j)
+oracle_key(int j)
 {
     static char b[32];
 
@@ -4038,7 +4038,7 @@ put_global_document(void)
     key("endTurn"), begin_list(), end_list();
     end_map();
     field_bool("tutorialTransitionAvailable", TRUE);
-    field_bool("questTextLoaded", ext_quest_text_loaded());
+    field_bool("questTextLoaded", livesnap_quest_text_loaded());
     end_map();
     end_map();
     key("extensions"), begin_map(), end_map(); /* js/livesnap.js: modules */
@@ -4109,7 +4109,7 @@ put_presentation(void)
     key("currentMessages");
     begin_list();
     if (ttyDisplay->toplin != TOPLINE_EMPTY)
-        value_str(ext_message_window_text());
+        value_str(message_window_text());
     end_list();
     field_bool("requiresAcknowledgement", ttyDisplay->toplin == TOPLINE_NEED_MORE);
     key("stagedMessages");
@@ -4171,7 +4171,7 @@ put_room_order(void)
     end_list();
 }
 
-extern boolean ext_timer_is_local(timer_element *);   /* timeout.c */
+extern boolean livesnap_timer_is_local(timer_element *);   /* timeout.c */
 
 /* Keep the level in memory (u.uz) as its file will have it: its document,
    and the timers, light sources and bill objects savelev() takes into the
@@ -4203,12 +4203,12 @@ capture_level(long moves)
     cur_part = "global";
     need_comma[0] = 0;
     for (t = gt.timer_base; t; t = t->next)
-        if (ext_timer_is_local(t))
+        if (livesnap_timer_is_local(t))
             put_timer(t);
     sl->timers = take_output(start);
     need_comma[0] = 0;
     for (t = gt.timer_base; t; t = t->next)
-        if (ext_timer_is_local(t))
+        if (livesnap_timer_is_local(t))
             value_id("timer", (long) t->tid);
     sl->timer_ids = take_output(start);
     need_comma[0] = 0;
@@ -4230,7 +4230,7 @@ capture_level(long moves)
 
 /* livesnap-import.c: an imported level, as its file will have it */
 void
-ext_livesnap_capture_level(long moves)
+livesnap_capture_level(long moves)
 {
     capture_level(moves);
 }
@@ -4239,7 +4239,7 @@ ext_livesnap_capture_level(long moves)
    without the dead monsters and deleted objects it purges first, and with
    its priests' temple-entry moves forgotten */
 void
-ext_livesnap_leave_level(void)
+livesnap_leave_level(void)
 {
     struct monst *m;
 
@@ -4256,7 +4256,7 @@ ext_livesnap_leave_level(void)
 /* savemon() writes a pet's drop and hunger moves relative to the current
    move, so a level read back later has them that much later */
 void
-ext_livesnap_shift_pet_times(long delta)
+livesnap_shift_pet_times(long delta)
 {
     struct monst *m;
 
@@ -4297,7 +4297,7 @@ rebase_destinations(d_level *from, d_level *to)
    based on the hero's level and its shops have no resident. Both are
    right for this level during the capture and put back for savelev. */
 void
-ext_livesnap_restored_level(xint8 ledger)
+livesnap_restored_level(xint8 ledger)
 {
     d_level here = u.uz, there;
     struct monst *shk;
@@ -4305,7 +4305,7 @@ ext_livesnap_restored_level(xint8 ledger)
     there.dnum = ledger_to_dnum(ledger);
     there.dlevel = ledger_to_dlev(ledger);
     rebase_destinations(&here, &there);
-    ext_livesnap_shift_pet_times(svo.omoves - svm.moves);
+    livesnap_shift_pet_times(svo.omoves - svm.moves);
     u.uz = there;
     for (shk = fmon; shk; shk = shk->nmon)
         if (shk->isshk)
@@ -4315,14 +4315,14 @@ ext_livesnap_restored_level(xint8 ledger)
         if (shk->isshk)
             set_residency(shk, TRUE);
     u.uz = here;
-    ext_livesnap_shift_pet_times(svm.moves - svo.omoves);
+    livesnap_shift_pet_times(svm.moves - svo.omoves);
     rebase_destinations(&there, &here);
 }
 
 /* ---- the bundle --------------------------------------------------------- */
 
 EMSCRIPTEN_KEEPALIVE const char *
-ext_livesnap_export(void)
+livesnap_export(void)
 {
     int l, cur = ledger_no(&u.uz);
     char b[64];
@@ -4414,16 +4414,16 @@ ext_livesnap_export(void)
 
 /* Function statics a record carries.  The JS build keeps them at file
    scope, here, and each site names its own (eat.c: `#define ate_brains
-   ext_ate_brains`, and so on). */
-long ext_ate_brains, ext_pickmovetime, ext_msgmv, ext_do_not_annoy;
-long ext_align_oldmoves;       /* makemon.c align_shift() */
-s_level *ext_align_lev;
-unsigned ext_save_hs;
-boolean ext_saved_hs, ext_clockwise, ext_whatdoes_once;
-int ext_mvl_change;
-extern const char *ext_wish_history(int); /* zap.c */
+   livesnap_ate_brains`, and so on). */
+long livesnap_ate_brains, livesnap_pickmovetime, livesnap_msgmv, livesnap_do_not_annoy;
+long livesnap_align_oldmoves;       /* makemon.c align_shift() */
+s_level *livesnap_align_lev;
+unsigned livesnap_save_hs;
+boolean livesnap_saved_hs, livesnap_clockwise, livesnap_whatdoes_once;
+int livesnap_mvl_change;
+extern const char *livesnap_wish_history(int); /* zap.c */
 
-static struct ext_statics statics;
+static struct livesnap_statics statics;
 
 /* the last message kinds (iflags.last_msg, enum plnmsg_types) */
 static const char *const msg_kinds[] = {
@@ -4434,10 +4434,10 @@ static const char *const msg_kinds[] = {
 };
 
 /* Sections 12.1 and 12.2's process facts, from where NetHack keeps them. */
-static struct ext_statics *
-ext_statics(void)
+static struct livesnap_statics *
+livesnap_statics(void)
 {
-    struct ext_statics *st = &statics;
+    struct livesnap_statics *st = &statics;
     struct WinDesc *cw = wins[WIN_MESSAGE];
     const char *w;
 
@@ -4447,18 +4447,18 @@ ext_statics(void)
     st->noise_move = gn.noisetime, st->noise_far = gf.far_noise;
     st->wail_move = gw.wailmsg;
     st->shk_follow_move = gf.followmsg;
-    st->pick_complaint_move = ext_pickmovetime;
-    st->returning_weapon_move = ext_do_not_annoy;
-    st->siege_move = ext_msgmv;
-    st->cannibal_move = ext_ate_brains;
+    st->pick_complaint_move = livesnap_pickmovetime;
+    st->returning_weapon_move = livesnap_do_not_annoy;
+    st->siege_move = livesnap_msgmv;
+    st->cannibal_move = livesnap_ate_brains;
     st->deferred_decor = iflags.defer_decor;
     st->last_decor = iflags.prev_decor;
-    st->whatdoes_intro = ext_whatdoes_once;
+    st->whatdoes_intro = livesnap_whatdoes_once;
     /* get_lua_version() fills gl.lua_ver the first time #version runs */
     st->version_initialized = gl.lua_ver[0] != 0;
     st->simple_options_help = gs.simple_options_help;
-    st->cleaver_clockwise = ext_clockwise;
-    st->saved_hunger_category = ext_saved_hs ? (int) ext_save_hs : -1;
+    st->cleaver_clockwise = livesnap_clockwise;
+    st->saved_hunger_category = livesnap_saved_hs ? (int) livesnap_save_hs : -1;
     st->unsafe_wait_count = gd.did_nothing_flag;
     st->unsafe_search_count = ga.already_found_flag;
     /* ^P's cursor (maxcol) behind the next history slot (maxrow) */
@@ -4472,16 +4472,16 @@ ext_statics(void)
     st->warn_artifact_count = gw.warn_obj_cnt;
     st->autoselect_hint1 = ga.A_first_hint;
     st->autoselect_hint2 = ga.A_second_hint;
-    st->delayed_shape = ext_mvl_change;
+    st->delayed_shape = livesnap_mvl_change;
     for (st->nwishes = 0; st->nwishes < SIZE(st->wishes)
-                          && (w = ext_wish_history(st->nwishes)) != 0;
+                          && (w = livesnap_wish_history(st->nwishes)) != 0;
          st->nwishes++)
         Strcpy(st->wishes[st->nwishes], w);
     return st;
 }
 
 static unsigned long long
-ext_game_seed(void)
+game_seed(void)
 {
     const char *s = getenv("NETHACK_SEED");
 
@@ -4489,7 +4489,7 @@ ext_game_seed(void)
 }
 
 static boolean
-ext_plane_bubble_up(void)
+plane_bubble_up(void)
 {
     return FALSE;
 }
@@ -4499,7 +4499,7 @@ ext_plane_bubble_up(void)
    screen, trailing blanks dropped, joined by newlines (FIELDS.md
    "Presentation and the top line") */
 static const char *
-ext_message_window_text(void)
+message_window_text(void)
 {
     static char b[24 * (COLNO + 1) + 1];
     struct WinDesc *cw = wins[WIN_MESSAGE];
@@ -4523,8 +4523,8 @@ extern int ext_description_at(int, int *, int *, const char **, int *, int *);
 extern const struct symparse loadsyms[];
 
 /* ai.mazesofmenace.phase2.map-descriptions.v1 on this level */
-void
-ext_put_level_extensions(void)
+static void
+put_map_descriptions(void)
 {
     int i, x, y, sym, color;
     const char *text;
@@ -4568,7 +4568,7 @@ ext_put_level_extensions(void)
    modules themselves and their saved state, which the JavaScript host
    knows, and the manifest's requirements. */
 EMSCRIPTEN_KEEPALIVE const char *
-ext_livesnap_types(void)
+livesnap_module_types(void)
 {
     int i, t;
 

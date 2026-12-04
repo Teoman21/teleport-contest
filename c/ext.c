@@ -570,32 +570,32 @@ struct ext_branch {
     int nlevels;
     char ids[EXT_MAX_LEVELS][33];
     char names[EXT_MAX_LEVELS][41];
-} ext_br;
+} replacement_branch;
 
 EMSCRIPTEN_KEEPALIVE void
 ext_set_branch(int module, const char *name, const char *rules)
 {
-    ext_br.active = TRUE;
-    ext_br.module = module;
-    Strcpy(ext_br.name, name);
-    Strcpy(ext_br.rules, rules);
-    ext_br.nlevels = 0;
+    replacement_branch.active = TRUE;
+    replacement_branch.module = module;
+    Strcpy(replacement_branch.name, name);
+    Strcpy(replacement_branch.rules, rules);
+    replacement_branch.nlevels = 0;
 }
 
 EMSCRIPTEN_KEEPALIVE void
 ext_add_branch_level(const char *id, const char *name)
 {
-    if (ext_br.nlevels >= EXT_MAX_LEVELS)
+    if (replacement_branch.nlevels >= EXT_MAX_LEVELS)
         return;
-    Strcpy(ext_br.ids[ext_br.nlevels], id);
-    Strcpy(ext_br.names[ext_br.nlevels], name);
-    ext_br.nlevels++;
+    Strcpy(replacement_branch.ids[replacement_branch.nlevels], id);
+    Strcpy(replacement_branch.names[replacement_branch.nlevels], name);
+    replacement_branch.nlevels++;
 }
 
 boolean
 ext_branch_active(void)
 {
-    return ext_br.active;
+    return replacement_branch.active;
 }
 
 /* init_dungeons(): rewrite dungeon.lua's Sokoban entry (API.md "Replacing
@@ -604,16 +604,16 @@ void
 ext_rewrite_dungeon(lua_State *L)
 {
     char code[2048];
-    int i, n = ext_br.nlevels;
+    int i, n = replacement_branch.nlevels;
 
-    if (!ext_br.active)
+    if (!replacement_branch.active)
         return;
     Strcpy(code, "for i, d in ipairs(dungeon) do if d.name == 'Sokoban' then "
                  "dungeon[i] = { name = 'Sokoban', base = ");
     Sprintf(eos(code), "%d, alignment = 'neutral', flags = { 'mazelike' }, "
                        "entry = -1, levels = {", n);
     for (i = 0; i < n; i++)
-        Sprintf(eos(code), " { name = '%s', base = %d },", ext_br.ids[i],
+        Sprintf(eos(code), " { name = '%s', base = %d },", replacement_branch.ids[i],
                 n - i);
     Strcat(code, " } } end end");
     if (luaL_loadstring(L, code) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)
@@ -623,7 +623,7 @@ ext_rewrite_dungeon(lua_State *L)
 static boolean
 in_branch(d_level *lev)
 {
-    return ext_br.active && In_sokoban(lev);
+    return replacement_branch.active && In_sokoban(lev);
 }
 
 /* The branch level's index in definition.levels (entry = 0), or -1. */
@@ -634,8 +634,8 @@ ext_level_index(d_level *lev)
 
     if (!in_branch(lev))
         return -1;
-    i = ext_br.nlevels - lev->dlevel;
-    return (i >= 0 && i < ext_br.nlevels) ? i : -1;
+    i = replacement_branch.nlevels - lev->dlevel;
+    return (i >= 0 && i < replacement_branch.nlevels) ? i : -1;
 }
 
 const char *
@@ -643,7 +643,7 @@ ext_level_id(d_level *lev)
 {
     int i = ext_level_index(lev);
 
-    return i < 0 ? 0 : ext_br.ids[i];
+    return i < 0 ? 0 : replacement_branch.ids[i];
 }
 
 static int
@@ -651,8 +651,8 @@ level_by_id(const char *id)
 {
     int i;
 
-    for (i = 0; i < ext_br.nlevels; i++)
-        if (!strcmp(ext_br.ids[i], id))
+    for (i = 0; i < replacement_branch.nlevels; i++)
+        if (!strcmp(replacement_branch.ids[i], id))
             return i;
     return -1;
 }
@@ -663,9 +663,9 @@ level_by_id(const char *id)
 void
 ext_name_branch(void)
 {
-    if (!ext_br.active)
+    if (!replacement_branch.active)
         return;
-    (void) strncpy(svd.dungeons[sokoban_dnum].dname, ext_br.name,
+    (void) strncpy(svd.dungeons[sokoban_dnum].dname, replacement_branch.name,
                    sizeof svd.dungeons[sokoban_dnum].dname - 1);
     /* its top level ends the branch, as soko1 ends Sokoban */
     sokoend_level.dnum = sokoban_dnum;
@@ -676,7 +676,7 @@ ext_name_branch(void)
 const char *
 ext_branch_noun(void)
 {
-    const char *s = ext_br.active ? ext_br.name : "Sokoban";
+    const char *s = replacement_branch.active ? replacement_branch.name : "Sokoban";
 
     return !strncmp(s, "The ", 4) ? s + 4 : s;
 }
@@ -688,7 +688,7 @@ ext_branch_title(void)
 {
     static char b[BUFSZ];
 
-    Strcpy(b, ext_br.active ? ext_br.name : "Sokoban");
+    Strcpy(b, replacement_branch.active ? replacement_branch.name : "Sokoban");
     if (!strncmp(b, "The ", 4))
         b[0] = 't';
     return b;
@@ -698,7 +698,7 @@ ext_branch_title(void)
 const char *
 ext_rules_name(void)
 {
-    return (ext_br.active && *ext_br.rules) ? ext_br.rules : 0;
+    return (replacement_branch.active && *replacement_branch.rules) ? replacement_branch.rules : 0;
 }
 
 /* The module's conducts still kept, one "You have been ..." completion per
@@ -706,7 +706,7 @@ ext_rules_name(void)
 char *
 ext_kept_conducts(void)
 {
-    return ext_br.active ? js_ext_query("conducts", 0, 0) : 0;
+    return replacement_branch.active ? js_ext_query("conducts", 0, 0) : 0;
 }
 
 /* Whether a visited branch level is solved, for #overview: its
@@ -748,9 +748,9 @@ ext_water_name(coordxy x, coordxy y, char *buf)
 const char *
 ext_proto_name(const char *proto)
 {
-    int i = ext_br.active ? level_by_id(proto) : -1;
+    int i = replacement_branch.active ? level_by_id(proto) : -1;
 
-    return i < 0 ? proto : ext_br.names[i];
+    return i < 0 ? proto : replacement_branch.names[i];
 }
 
 /* ---- 4b. level builders ----------------------------------------------- */
@@ -784,7 +784,7 @@ ext_build_level(lua_State *L, const char *file)
     Strcpy(name, file);
     if (strlen(name) > 4 && !strcmp(eos(name) - 4, ".lua"))
         *(eos(name) - 4) = '\0';
-    if (!ext_br.active || level_by_id(name) < 0)
+    if (!replacement_branch.active || level_by_id(name) < 0)
         return FALSE;
     build_L = L;
     lua_register(L, "__ext_cb", l_ext_callback);
@@ -897,7 +897,7 @@ ext_float_at(coordxy x, coordxy y)
     char *r;
     boolean yes;
 
-    if (!ext_br.active || ext_level_index(&u.uz) < 0)
+    if (!replacement_branch.active || ext_level_index(&u.uz) < 0)
         return FALSE;
     r = js_ext_query("float", x, y);
     yes = (*r == 'y');
@@ -915,21 +915,21 @@ static struct {
 
 /* ---- 5. map descriptions ---------------------------------------------- */
 
-struct ext_desc {
-    struct ext_desc *next;
+struct map_description {
+    struct map_description *next;
     d_level lev;
     coordxy x, y;
     short sym;          /* defsyms index + 1, or -(literal char), or 0 */
     short color;        /* CLR_*, or NO_COLOR for the background's own */
     char text[161];
 };
-static struct ext_desc *descs = 0;
+static struct map_description *descs = 0;
 int ext_ndescs = 0;
 
-static struct ext_desc *
+static struct map_description *
 desc_at(coordxy x, coordxy y)
 {
-    struct ext_desc *d;
+    struct map_description *d;
 
     for (d = descs; d; d = d->next)
         if (d->x == x && d->y == y && on_level(&d->lev, &u.uz))
@@ -940,7 +940,7 @@ desc_at(coordxy x, coordxy y)
 static int
 set_desc(coordxy x, coordxy y, const char *text, int sym, int color)
 {
-    struct ext_desc *d = desc_at(x, y), **pp;
+    struct map_description *d = desc_at(x, y), **pp;
 
     if (!text) {
         if (!d)
@@ -953,7 +953,7 @@ set_desc(coordxy x, coordxy y, const char *text, int sym, int color)
         return 1;
     }
     if (!d) {
-        d = (struct ext_desc *) alloc(sizeof *d);
+        d = (struct map_description *) alloc(sizeof *d);
         d->next = descs, descs = d;
         assign_level(&d->lev, &u.uz);
         d->x = x, d->y = y;
@@ -1023,7 +1023,7 @@ set_symbol(glyph_info *gi, short sym, short color)
 void
 ext_desc_glyphinfo(coordxy x, coordxy y, int glyph, glyph_info *gi)
 {
-    struct ext_desc *d;
+    struct map_description *d;
     int back;
 
     if (!isok(x, y))
@@ -1048,7 +1048,7 @@ ext_desc_glyphinfo(coordxy x, coordxy y, int glyph, glyph_info *gi)
 const char *
 ext_desc_text(coordxy x, coordxy y)
 {
-    struct ext_desc *d = ext_ndescs ? desc_at(x, y) : 0;
+    struct map_description *d = ext_ndescs ? desc_at(x, y) : 0;
 
     return d ? d->text : 0;
 }
@@ -1759,7 +1759,7 @@ commit_permutation(int n, const int *r, const int *order)
     struct engr *e;
     stairway *st;
     struct exclusion_zone *z;
-    struct ext_desc *d;
+    struct map_description *d;
 
     perm_n = n, perm_r = r, perm_order = order;
     sq = (void *) alloc(cells * sizeof *sq);
@@ -1824,7 +1824,7 @@ commit_permutation(int n, const int *r, const int *order)
 static void
 capture_cell(coordxy x, coordxy y, struct cell_img *c)
 {
-    struct ext_desc *d = ext_ndescs ? desc_at(x, y) : 0;
+    struct map_description *d = ext_ndescs ? desc_at(x, y) : 0;
     int back = back_to_glyph(x, y);
 
     c->glyph = glyph_at(x, y);
@@ -2284,7 +2284,7 @@ ext_op_mark_prize(int oid)
     int where, i;
     struct obj *o = find_object(oid, &where, 0);
 
-    if (!o || !ext_br.active || svc.context.achieveo.soko_prize_oid)
+    if (!o || !replacement_branch.active || svc.context.achieveo.soko_prize_oid)
         return 0;
     for (i = 0; u.uachieved[i]; i++)
         if (u.uachieved[i] == ACH_SOKO_PRIZE)
@@ -2353,7 +2353,7 @@ level_place(const char *id, d_level *lev)
 
     if (i >= 0) {
         lev->dnum = sokoban_dnum;
-        lev->dlevel = ext_br.nlevels - i;
+        lev->dlevel = replacement_branch.nlevels - i;
         return TRUE;
     }
     if (sscanf(id, "dungeon:%d:%d", &dnum, &dlevel) == 2 && dnum >= 0
@@ -3234,7 +3234,7 @@ void
 ext_save(NHFILE *nhfp)
 {
     char *saved = js_ext_query("saved", 0, 0);
-    struct ext_desc *d;
+    struct map_description *d;
     int len = (int) strlen(saved), n = 0, k, v[6];
 
     Sfo_int(nhfp, &len, "ext-modules-length");
@@ -3256,7 +3256,7 @@ ext_save(NHFILE *nhfp)
 void
 ext_restore(NHFILE *nhfp)
 {
-    struct ext_desc *d, **tail = &descs;
+    struct map_description *d, **tail = &descs;
     int len = 0, n = 0, i, k, v[6];
 
     Sfi_int(nhfp, &len, "ext-modules-length");
@@ -3271,7 +3271,7 @@ ext_restore(NHFILE *nhfp)
     }
     Sfi_int(nhfp, &n, "ext-descriptions");
     for (i = 0; i < n; i++) {
-        d = (struct ext_desc *) alloc(sizeof *d);
+        d = (struct map_description *) alloc(sizeof *d);
         for (k = 0; k < 6; k++)
             Sfi_int(nhfp, &v[k], "ext-description");
         Sfi_char(nhfp, d->text, "ext-description-text", sizeof d->text);
@@ -3336,7 +3336,7 @@ int
 ext_description_at(int i, int *x, int *y, const char **text, int *sym,
                    int *color)
 {
-    struct ext_desc *d, *pick = 0;
+    struct map_description *d, *pick = 0;
     int n = 0;
     coordxy cx, cy;
 
