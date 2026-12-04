@@ -31,8 +31,8 @@
 //   Loading.  newgame() calls ext_load_modules() after init_objects() and
 //   before init_dungeons(): load() below imports each enabled module from
 //   data: URLs (a fresh copy per game, so no module state survives a game),
-//   declares its object, monster and artifact types and its branch, then
-//   runs its install(api) (API.md "Module loading").  The C appends the types after NetHack's own in mons[],
+//   declares its branch and runs its install(api), then builds every
+//   module's object, monster and artifact types (API.md "Module loading").  The C appends the types after NetHack's own in mons[],
 //   objects[] and artilist[] (room is reserved there), drawn as the native
 //   type they are "like".
 //
@@ -123,6 +123,16 @@ const SELECTION = Symbol('selection');
 
 function refuse(id, rule) {
     throw new Error(`extension module '${id}': ${rule}`);
+}
+
+// API.md "What like names": the limits on a module type's values.
+function checkAmount(id, what, value, max) {
+    if (value !== undefined && !(Number.isInteger(value) && value >= 0 && value <= max))
+        refuse(id, `${what} must be a whole number from 0 to ${max}`);
+}
+
+function checkNoColon(id, what, text) {
+    if (typeof text === 'string' && text.includes(':')) refuse(id, `${what} may not contain ':'`);
 }
 
 // ── The listing ──
@@ -422,10 +432,6 @@ export class ExtensionHost {
         }
         for (const entry of this.loaded) {
             const { mod, index, exports } = entry;
-            // its content, definition and levels first: install(api) may use them
-            this.declareObjects(entry);
-            this.declareMonsters(entry);
-            this.declareArtifacts(entry);
             this.declareBranch(entry);
             this.writeState(index, { __host_enabled: true });
             entry.api = this.makeApi(entry);
@@ -440,6 +446,10 @@ export class ExtensionHost {
                 this.writeState(index, saved);
             }
         }
+        // The types are built once every module's install(api) has run
+        // (API.md "Types made like a native one"): each module's objects,
+        // then monsters, then artifacts.
+        for (const entry of this.loaded) this.buildTypes(entry);
         this.notices = this.loaded.flatMap(noticesOf);
         return 0;
     }
@@ -678,10 +688,20 @@ export class ExtensionHost {
         }
     }
 
+    buildTypes(entry) {
+        this.declareObjects(entry);
+        this.declareMonsters(entry);
+        this.declareArtifacts(entry);
+    }
+
     declareObjects({ mod, index, exports }) {
         for (const spec of exports.content?.objects ?? []) {
             const like = this.now('ext_find_native_object', spec.like);
             if (like < 0) refuse(mod.id, `no object type '${spec.like}'`);
+            if (this.now('ext_object_like_refused', like)) refuse(mod.id, `an object type may not be like '${spec.like}'`);
+            checkAmount(mod.id, `${spec.id} weight`, spec.weight, 30000);
+            checkAmount(mod.id, `${spec.id} cost`, spec.cost, 30000);
+            checkNoColon(mod.id, `${spec.id} name`, spec.name);
             const material = spec.material === undefined ? -1 : MATERIALS.indexOf(spec.material);
             const otyp = this.now('ext_add_object', index, spec.id, like,
                 spec.name ?? spec.id.split(':')[1].replace(/_/g, ' '),
@@ -695,6 +715,10 @@ export class ExtensionHost {
         for (const spec of exports.content?.monsters ?? []) {
             const like = this.now('ext_find_native_monster', spec.like);
             if (like < 0) refuse(mod.id, `no monster type '${spec.like}'`);
+            if (this.now('ext_monster_like_refused', like)) refuse(mod.id, `a monster type may not be like the unique '${spec.like}'`);
+            checkNoColon(mod.id, `${spec.id} killer`, spec.killer);
+            if (spec.resistances && new Set(spec.resistances).size !== spec.resistances.length)
+                refuse(mod.id, `${spec.id} lists a resistance twice`);
             let attacks = 0;
             if (spec.attacks) {
                 attacks = this.M._malloc(6 * 4 * 4);
@@ -725,6 +749,9 @@ export class ExtensionHost {
         for (const spec of exports.content?.artifacts ?? []) {
             const otyp = this.now('ext_object_index', spec.object);
             if (otyp < 0) refuse(mod.id, `artifact ${spec.id}: no object ${spec.object}`);
+            checkAmount(mod.id, `${spec.id} cost`, spec.cost, 100000);
+            checkNoColon(mod.id, `${spec.id} name`, spec.name);
+            if (typeof spec.name === 'string' && this.now('ext_artifact_name_taken', spec.name)) refuse(mod.id, `artifact name '${spec.name}' is taken`);
             if (this.now('ext_add_artifact', index, spec.id, otyp, spec.name, spec.cost ?? -1,
                 spec.identified ? 1 : 0) < 0) refuse(mod.id, `cannot add artifact ${spec.id}`);
         }

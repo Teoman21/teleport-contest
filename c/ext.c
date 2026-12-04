@@ -321,6 +321,35 @@ ext_find_native_monster(const char *name)
     return -1;
 }
 
+/* API.md "What like names": native types a module type may not be like */
+EMSCRIPTEN_KEEPALIVE int
+ext_object_like_refused(int otyp)
+{
+    int oclass = objects[otyp].oc_class;
+
+    return (oclass == SPBOOK_CLASS && otyp != SPE_NOVEL)
+           || oclass == COIN_CLASS || oclass == VENOM_CLASS
+           || otyp == HEAVY_IRON_BALL || otyp == IRON_CHAIN;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+ext_monster_like_refused(int mndx)
+{
+    return (mons[mndx].geno & G_UNIQ) != 0;
+}
+
+/* artifact names are unique, compared ignoring case */
+EMSCRIPTEN_KEEPALIVE int
+ext_artifact_name_taken(const char *name)
+{
+    int i;
+
+    for (i = 1; i <= NROFARTIFACTS + ext_narts; i++)
+        if (!strcmpi(artiname(i), name))
+            return 1;
+    return 0;
+}
+
 /* A module type by its id ("quendor:grue"): index or -1 */
 int
 ext_object_by_id(const char *id)
