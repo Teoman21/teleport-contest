@@ -28,7 +28,6 @@
 import { HACKDIR, keyByte } from './engine.js';
 
 const PAGE = 4096;
-const WORDS_PER_PAGE = PAGE / 4;
 const KEY_UNDO = 0x1a;        // ^Z
 const KEY_UNDO_SWAPPED = 0x19; // ^Y, when number_pad:-1 swaps y and z
 const KEY_EXTENDED = 0x23;    // #
@@ -37,12 +36,16 @@ const isDigit = (code) => code >= 0x30 && code <= 0x39;
 
 // ── Memory: the pages a move changed ──
 
-// Whether the 4 KB page at `at` is the same in both byte arrays.  Node
-// compares it natively; a browser compares it word by word.
-function samePage(a, b, at) {
-    if (globalThis.Buffer) return Buffer.compare(a.subarray(at, at + PAGE), b.subarray(at, at + PAGE)) === 0;
-    const x = new Int32Array(a.buffer, at, WORDS_PER_PAGE), y = new Int32Array(b.buffer, at, WORDS_PER_PAGE);
-    for (let i = 0; i < WORDS_PER_PAGE; i++) if (x[i] !== y[i]) return false;
+// Memory is compared a block of pages at a time; only a block that differs
+// is compared page by page.  A move changes a few pages of a few blocks.
+const BLOCK = 16 * PAGE;
+
+// Whether bytes `from` to `to` (whole words) are the same in both byte
+// arrays.  Node compares them natively; a browser compares them word by word.
+function sameRange(a, b, from, to) {
+    if (globalThis.Buffer) return Buffer.compare(a.subarray(from, to), b.subarray(from, to)) === 0;
+    const x = new Int32Array(a.buffer, from, (to - from) / 4), y = new Int32Array(b.buffer, from, (to - from) / 4);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
     return true;
 }
 
@@ -75,11 +78,15 @@ class MemoryHistory {
         this.size = Math.max(this.size, this.inUse());
         this.growShadow(this.size);
         const changes = [];
-        for (let at = this.start; at < this.size; at += PAGE) {
-            if (samePage(memory, this.shadow, at)) continue;
-            const after = memory.slice(at, at + PAGE);
-            changes.push({ at, before: this.shadow.slice(at, at + PAGE), after });
-            this.shadow.set(after, at);
+        for (let block = this.start; block < this.size; block += BLOCK) {
+            const blockEnd = Math.min(block + BLOCK, this.size);
+            if (sameRange(memory, this.shadow, block, blockEnd)) continue;
+            for (let at = block; at < blockEnd; at += PAGE) {
+                if (sameRange(memory, this.shadow, at, at + PAGE)) continue;
+                const after = memory.slice(at, at + PAGE);
+                changes.push({ at, before: this.shadow.slice(at, at + PAGE), after });
+                this.shadow.set(after, at);
+            }
         }
         return changes;
     }
@@ -104,6 +111,23 @@ class FileHistory {
         this.roots = roots;
         this.files = new Map();   // path → { stamp, bytes } at the current point
         for (const [path, node] of this.list()) this.files.set(path, this.read(path, node));
+        this.watchWrites();
+    }
+
+    // The files are looked at again only after a move wrote to one.  Every
+    // change goes through these file system calls; writes to the terminal
+    // (/dev/tty) and to the PRNG log in /tmp, made on most moves, are not
+    // the game's files.
+    watchWrites() {
+        this.written = false;
+        const notGameFile = (path) => typeof path === 'string' && (path.startsWith('/dev/') || path.startsWith('/tmp/'));
+        for (const name of ['open', 'write', 'unlink', 'rename', 'truncate', 'mknod', 'mkdir', 'rmdir']) {
+            const call = this.FS[name];
+            this.FS[name] = (target, ...rest) => {   // target: a path, or an open file for write
+                if (!notGameFile(typeof target === 'string' ? target : target?.path)) this.written = true;
+                return call.call(this.FS, target, ...rest);
+            };
+        }
     }
 
     // Every file under the roots, as [path, node], read straight from the
@@ -136,6 +160,8 @@ class FileHistory {
     // { path, before, after } (null when the file did not exist).
     takeChanges() {
         const changes = [];
+        if (!this.written) return changes;
+        this.written = false;
         const seen = new Set();
         for (const [path, node] of this.list()) {
             seen.add(path);
