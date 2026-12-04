@@ -1034,17 +1034,27 @@ ext_op_set_description(int x, int y, const char *text, int sym, int color)
     return changed;
 }
 
+/* sym: a map symbol + 1, minus a literal character, or 0 to keep the
+   background's own symbol (a description that gives only a color) */
 static void
 set_symbol(glyph_info *gi, short sym, short color)
 {
     if (sym > 0) {
         gi->gm.sym.symidx = sym - 1 + SYM_OFF_P;
         gi->ttychar = gs.showsyms[gi->gm.sym.symidx];
-    } else {
+    } else if (sym < 0) {
         gi->ttychar = -sym;
     }
     if (color != NO_COLOR)
         gi->gm.sym.color = color;
+}
+
+/* A description changes how its square is drawn when it gives a symbol
+   or a color (API.md "Drawing") */
+static boolean
+desc_drawn(struct map_description *d)
+{
+    return d && (d->sym || d->color != NO_COLOR);
 }
 
 /* map_glyphinfo(): a described square shows its symbol while the glyph
@@ -1062,7 +1072,7 @@ ext_desc_glyphinfo(coordxy x, coordxy y, int glyph, glyph_info *gi)
             set_symbol(gi, slide.sym[x][y], slide.color[x][y]);
         return;
     }
-    if (!ext_ndescs || !(d = desc_at(x, y)) || !d->sym)
+    if (!ext_ndescs || !desc_drawn(d = desc_at(x, y)))
         return;
     back = back_to_glyph(x, y);
     if (glyph != back
@@ -1285,7 +1295,9 @@ ext_op_monsters(void)
     return jbuf;
 }
 
-/* api.objects_at(x, y): floor objects, oldest placed first */
+/* api.objects_at(x, y): floor objects, oldest placed first: the level's
+   object list (fobj, newest first) read backwards, not the square's pile,
+   whose order boulders and burial change */
 EMSCRIPTEN_KEEPALIVE const char *
 ext_op_objects_at(int x, int y)
 {
@@ -1295,8 +1307,9 @@ ext_op_objects_at(int x, int y)
     json_reset();
     json_emit("[");
     if (isok(x, y))
-        for (o = svl.level.objects[x][y]; o && n < 512; o = o->nexthere)
-            pile[n++] = o;
+        for (o = fobj; o && n < 512; o = o->nobj)
+            if (o->ox == x && o->oy == y)
+                pile[n++] = o;
     while (n-- > 0) {
         put_object(pile[n]);
         if (n)
@@ -1857,7 +1870,7 @@ capture_cell(coordxy x, coordxy y, struct cell_img *c)
     int back = back_to_glyph(x, y);
 
     c->glyph = glyph_at(x, y);
-    c->mark = d && d->sym
+    c->mark = desc_drawn(d)
               && (c->glyph == back
                   || (c->glyph == cmap_to_glyph(S_darkroom)
                       && back == cmap_to_glyph(S_room)));
@@ -2032,8 +2045,10 @@ reflected_glyph(struct reflection *rf)
     struct monst *m;
     struct obj *o;
 
-    if (u.ux == rf->sx && u.uy == rf->sy)
-        return hero_glyph;
+    if (u.ux == rf->sx && u.uy == rf->sy) /* hallucinated too (API.md) */
+        return Hallucination
+                   ? monnum_to_glyph(random_monster(rn2_on_display_rng), Ugender)
+                   : hero_glyph;
     if ((m = m_at(rf->sx, rf->sy)) != 0)
         return mon_to_glyph(m, rn2_on_display_rng);
     if ((o = svl.level.objects[rf->sx][rf->sy]) != 0)
@@ -2832,14 +2847,13 @@ ext_op_set_structure(int x, int y, int kind)
     if ((lev->typ == POOL || lev->typ == MOAT)
         && (u_at(x, y) || m_at(x, y) || ext_float_at(x, y) || OBJ_AT(x, y)))
         return 0;
-    if (lev->typ == typ && (typ != DOOR && typ != SDOOR ? TRUE
-                                                       : lev->doormask == mask))
+    if (lev->typ == typ && lev->doormask == mask)
         return 0;
     if (kind != 6 && (u_at(x, y) || in_the_way(x, y)))
         return 0;
     (void) set_levltyp(x, y, typ);
+    lev->doormask = mask; /* a wall's or bars' flags (wall_info) are cleared */
     if (typ == DOOR || typ == SDOOR) {
-        lev->doormask = mask;
         lev->horizontal = (is_wall_at(x - 1, y) || is_wall_at(x + 1, y))
                           && !(is_wall_at(x, y - 1) && is_wall_at(x, y + 1));
     } else {

@@ -2267,15 +2267,17 @@ diff --git a/src/pickup.c b/src/pickup.c
  
      /* pickup_thrown/pickup_stolen/nopick_dropped override pickup_types and
         exceptions */
-@@ -1722,6 +1726,12 @@
+@@ -1720,8 +1724,14 @@
+     if (obj->otyp == BOULDER && Sokoban) {
+         You("cannot get your %s around this %s.", body_part(HAND),
              xname(obj));
-         return -1;
-     }
++        return -1;
++    }
 +#ifdef __EMSCRIPTEN__ /* Phase II extensions (c/ext.c) */
 +    if (ext_fixed(obj)) { /* a module fixture */
 +        pline("%s", ext_fixed(obj));
-+        return -1;
-+    }
+         return -1;
+     }
 +#endif
      /* override weight consideration for loadstone picked up by anybody
         and for boulder picked up by hero poly'd into a giant; override
@@ -2306,18 +2308,39 @@ diff --git a/src/pickup.c b/src/pickup.c
          || (obj->otyp == STATUE && bigmonst(&mons[obj->corpsenm]))) {
          /* consumes multiple obufs but not enough to overwrite the result */
          Strcpy(buf, the(xname(obj)));
-@@ -3237,6 +3257,10 @@
+@@ -2995,6 +3015,9 @@
+     char c, emptymsg[BUFSZ], qbuf[QBUFSZ], pbuf[QBUFSZ], xbuf[QBUFSZ];
+     int used = ECMD_OK;
+     long loss;
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: the box was looked into (':') */
++    boolean inspected = FALSE;
++#endif
+ 
+     ga.abort_looting = FALSE;
+     gs.sellobj_first = TRUE; /* in_container() should call sellobj_state() */
+@@ -3132,6 +3155,9 @@
+         if (c == '?') {
+             explain_container_prompt(more_containers);
+         } else if (c == ':') { /* note: will set obj->cknown */
++#ifdef __EMSCRIPTEN__ /* Phase II extensions: the "loot" hook below */
++            inspected = TRUE;
++#endif
+             if (!gc.current_container->cknown)
+                 used = ECMD_TIME; /* gaining info */
+             container_contents(gc.current_container, FALSE, FALSE, TRUE);
+@@ -3237,6 +3263,11 @@
          gc.current_container = 0; /* avoid hanging on to stale pointer */
      else
          ga.abort_looting = TRUE;
-+#ifdef __EMSCRIPTEN__ /* Phase II extensions (c/ext.c) */
-+    if (*objp && ext_module_object(*objp))
++#ifdef __EMSCRIPTEN__ /* Phase II extensions (c/ext.c): a box that is
++                          still there and was used or looked into */
++    if (*objp && ext_module_object(*objp) && (used || inspected))
 +        (void) ext_hook_object_used(*objp, "loot");
 +#endif
      return used;
  }
  
-@@ -3873,6 +3897,10 @@
+@@ -3873,6 +3904,10 @@
  
      if (srcheld || dstheld)
          update_inventory();
@@ -2328,7 +2351,7 @@ diff --git a/src/pickup.c b/src/pickup.c
  }
  
  #if 0
-@@ -4116,6 +4144,10 @@
+@@ -4116,6 +4151,10 @@
      } else if (!allowempty && !Has_contents(box)) {
          box->cknown = 1;
          pline("%s is empty.", upstart(thesimpleoname(box)));

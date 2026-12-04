@@ -89,6 +89,14 @@ const RUN_ALL = ['hero_bump', 'pickup', 'monster_killed', 'level_leave', 'level_
     'end_turn'];
 const EVENTS = new Set([...STOP_AT_FALSE, ...STOP_AT_TRUE, ...STOP_AT_TEXT, ...RUN_ALL]);
 
+// A square of the map, [x, y]: map operations throw for a square off the
+// map (API.md "Map Operations"); NetHack's map is x 1 to 79, y 0 to 20.
+function onMap(op, x, y) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 1 || x > 79 || y < 0 || y > 20)
+        throw new TypeError(`api.map.${op}: (${x}, ${y}) is off the map`);
+    return [x, y];
+}
+
 // Hook answers, as c/ext.h numbers them.
 const PASS = 0, TRUE = 1, FALSE = 2, HANDLED = 3, USED_UP = 4, TEXT = 5;
 
@@ -844,9 +852,9 @@ export class ExtensionHost {
                 return r !== 0;
             },
             map: {
-                getmap: (x, y) => viewOf(host.now('ext_op_getmap', x, y)),
-                canSee: async (x, y) => host.now('ext_op_can_see', x, y) !== 0,
-                isLit: (x, y) => host.now('ext_op_is_lit', x, y) !== 0,
+                getmap: (x, y) => viewOf(host.now('ext_op_getmap', ...onMap('getmap', x, y))),
+                canSee: async (x, y) => host.now('ext_op_can_see', ...onMap('canSee', x, y)) !== 0,
+                isLit: (x, y) => host.now('ext_op_is_lit', ...onMap('isLit', x, y)) !== 0,
                 reveal: async (x1, y1, x2, y2) => {
                     if (![x1, y1, x2, y2].every(Number.isInteger) || x1 > x2 || y1 > y2)
                         throw new TypeError('api.map.reveal: a rectangle');
@@ -855,25 +863,23 @@ export class ExtensionHost {
                 setDescription: async (x, y, text, color, glyph) => {
                     if (text === null && (color != null || glyph != null))
                         throw new TypeError('api.map.setDescription: clearing takes no color or glyph');
-                    return await host.call('ext_op_set_description', x, y, text ?? null,
+                    return await host.call('ext_op_set_description', ...onMap('setDescription', x, y), text ?? null,
                         host.symbol(glyph), host.color(color)) !== 0;
                 },
                 setStructure: async (x, y, kind) => {
                     const kinds = ['vertical wall', 'horizontal wall', 'iron bars', 'secret door',
                         'closed door', 'locked door', 'open door'];
                     if (!kinds.includes(kind)) throw new TypeError(`api.map.setStructure: no kind '${kind}'`);
-                    return await host.call('ext_op_set_structure', x, y, kinds.indexOf(kind)) !== 0;
+                    return await host.call('ext_op_set_structure', ...onMap('setStructure', x, y), kinds.indexOf(kind)) !== 0;
                 },
                 setTerrain: async (x, y, kind) => {
                     const kinds = ['floor', 'pool', 'moat'];
                     if (!kinds.includes(kind)) throw new TypeError(`api.map.setTerrain: no kind '${kind}'`);
-                    return await host.call('ext_op_set_terrain', x, y, kinds.indexOf(kind)) !== 0;
+                    return await host.call('ext_op_set_terrain', ...onMap('setTerrain', x, y), kinds.indexOf(kind)) !== 0;
                 },
-                reflect: async (sx, sy, tx, ty) => {
-                    for (const v of [sx, sy, tx, ty]) if (!Number.isInteger(v)) throw new TypeError('api.map.reflect: integer squares');
-                    return await host.call('ext_op_reflect', sx, sy, tx, ty) !== 0;
-                },
-                unreflect: async (tx, ty) => await host.call('ext_op_unreflect', tx, ty) !== 0,
+                reflect: async (sx, sy, tx, ty) =>
+                    await host.call('ext_op_reflect', ...onMap('reflect', sx, sy), ...onMap('reflect', tx, ty)) !== 0,
+                unreflect: async (tx, ty) => await host.call('ext_op_unreflect', ...onMap('unreflect', tx, ty)) !== 0,
                 permuteRectangles: (rects, order, options) => host.permute(rects, order, options),
             },
             monster: {

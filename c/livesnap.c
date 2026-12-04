@@ -1045,7 +1045,7 @@ put_object_state(struct obj *o, long *unmodeled_spe)
             field_str("tinContents", "monster");
             if (spe < 0 && -spe - 1 < LSK_TIN_PREP_N)
                 field_str("preparation", LSK_TIN_PREP[-spe - 1]);
-            else if (spe > 0)
+            else if (spe != 0)
                 *unmodeled_spe = spe;
         }
         key("species");
@@ -4569,8 +4569,8 @@ put_map_descriptions(void)
                     break;
                 }
         }
-        if (color != NO_COLOR)
-            field_str("color", c_obj_colors[color]);
+        if (color != NO_COLOR) /* the color options' name: "light blue" */
+            field_str("color", clr2colorname(color));
         end_map();
     }
     end_list();

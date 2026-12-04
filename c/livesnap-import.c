@@ -1899,10 +1899,11 @@ read_map_descriptions(struct jv *ext)
                     && !strcmp(loadsyms[k].name, g))
                     sym = loadsyms[k].idx + 1;
         }
-        if (get_str(d, "color"))
-            for (k = 0; k < CLR_MAX; k++)
-                if (!strcmp(c_obj_colors[k], get_str(d, "color")))
-                    color = k;
+        if (get_str(d, "color")) { /* a color option name or alias */
+            color = match_str2clr((char *) get_str(d, "color"), TRUE);
+            if (color == CLR_MAX)
+                color = NO_COLOR;
+        }
         (void) ext_op_set_description(get_x(d, "position"), get_y(d, "position"),
                                       get_str(d, "text"), sym, color);
     }
