@@ -1,34 +1,37 @@
 #!/bin/bash
 # c/build.sh — Compile NetHack (C + Lua) to plain JavaScript.
 #
-# Pipeline: upstream NetHack source + the contest recorder patches
-# (nethack-c/patches/) + our port patches (c/patches/) → emcc
+# Pipeline: the game's C (c/nethack, below) and ours (c/*.c) → emcc
 # (clang → WebAssembly) → wasm2js (WebAssembly → JavaScript).  The
 # output wasm2js/nethack-c.js is an ES module with no WebAssembly at run
 # time: the wasm is translated to asm.js-style JavaScript.
+#
+# c/nethack is the Phase II reference NetHack (f08b2abe, NetHack 5.0.1
+# work-in-progress) as this build compiles it: with the contest recorder's
+# patches (nethack-c/patches) and our JavaScript-build changes, each marked
+# #ifdef __EMSCRIPTEN__, applied; its include/config.h writes save files
+# uncompressed and include/unixconf.h seeds from /dev/urandom, as the
+# recorder's Linux build does.  It holds the files compiled (src, sys, win/tty),
+# the headers (include) and the level and data Lua (dat).  The upstream
+# checkout supplies the rest: Lua 5.5 itself (nhlua/lua).
 #
 # Because the C is the recorder's own C, the PRNG stream, the screen
 # capture (nomux shadow buffer) and every game rule come out the same
 # as in the C recordings.  js/engine.js drives it: keys in, one screen
 # per input boundary out.
 #
-# Phase II builds the reference checkpoint f08b2abe (NetHack 5.0.1
-# work-in-progress), which carries its own Lua 5.5 in nhlua/lua; Phase I's
-# 5.0.0 release used Lua 5.4.8 from lib/.  Either tree builds.
-#
 # Usage:
 #   bash c/build.sh            # full build → wasm2js/nethack-c.js
-#   bash c/build.sh prepare    # only create the patched source tree
+#   bash c/build.sh prepare    # only create the source tree
 #   bash c/build.sh link       # relink only (after c/jsglue.c edits)
 #
 # Env:
-#   NETHACK_UPSTREAM  NetHack source (default nethack-c/upstream)
+#   NETHACK_UPSTREAM  upstream NetHack f08b2abe, for Lua (default nethack-c/upstream)
 #   NETHACK_DATADIR   installed data files from the native recorder build
 #                     (default nethack-c/recorder/install/games/lib/nethackdir)
 #   EMSDK             emsdk checkout (default .cache/emsdk)
 #   BUILD_DIR         scratch dir (default .cache/jsbuild)
 #   OPT               optimization flags (default -Oz)
-#   NETHACK_PATCHES   recorder patch series (default nethack-c/patches)
 
 set -euo pipefail
 
@@ -39,73 +42,25 @@ EMSDK="${EMSDK:-$ROOT/.cache/emsdk}"
 B="${BUILD_DIR:-$ROOT/.cache/jsbuild}"
 OPT="${OPT:--Oz}"   # smallest code: Phase II scores the added bytes
 T="$B/tree"
-PATCHDIR="${NETHACK_PATCHES:-$ROOT/nethack-c/patches}"   # the recorder patches
 # __DATE__/__TIME__ end up in the game's data; pin them (to the 5.0.0
 # release, as the recorder pins its build date) so rebuilds are identical.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1777723200}"
 
-if [ ! -f "$UPSTREAM/include/patchlevel.h" ]; then
-    echo "[FAIL] NetHack source not found at $UPSTREAM (set NETHACK_UPSTREAM)" >&2
-    exit 1
-fi
-# Where the tree keeps Lua: in-tree nhlua/lua (Phase II), else lib/lua-5.4.8.
-if [ -f "$UPSTREAM/nhlua/lua/src/lua.h" ]; then
-    LUAREL=nhlua/lua
-else
-    LUAREL=lib/lua-5.4.8
-fi
+LUAREL=nhlua/lua
 if [ ! -f "$UPSTREAM/$LUAREL/src/lua.h" ]; then
-    echo "[FAIL] Lua not found under $UPSTREAM/$LUAREL (see CLAUDE.md)" >&2
+    echo "[FAIL] NetHack f08b2abe with Lua not found at $UPSTREAM (set NETHACK_UPSTREAM; see CLAUDE.md)" >&2
     exit 1
 fi
 
 MODE="${1:-all}"   # all | prepare | link
 
-# --- 1. patched source tree ---------------------------------------------
+# --- 1. source tree -------------------------------------------------------
 if [ "$MODE" != link ]; then
 echo "[1] source tree: $T"
 rm -rf "$T"
 mkdir -p "$T"
 rsync -a --exclude='.git' --exclude='*.o' --exclude='*.a' "$UPSTREAM/" "$T/"
-# Same method as nethack-c/build-recorder.sh: a throwaway git index so
-# `git apply --recount` verifies every hunk.  The git dir lives outside
-# the tree (and is not named .git) so it never touches this repository.
-G="$B/git-apply"
-rm -rf "$G"
-export GIT_DIR="$G" GIT_WORK_TREE="$T"
-git init -q
-git -c gc.auto=0 add -A
-git -c user.email=build@local -c user.name=build commit -q -m baseline
-for p in "$PATCHDIR"/*.patch "$ROOT"/c/patches/*.patch; do
-    [ -f "$p" ] || continue
-    echo "    patch $(basename "$p")"
-    ( cd "$T" && git apply --recount "$p" )
-done
-unset GIT_DIR GIT_WORK_TREE
-rm -rf "$G"
-# As nethack-c/build-recorder.sh does: save files are written uncompressed
-# (no COMPRESS, no ".Z" on save file names).
-sed -i.bak \
-    -e 's|^#define COMPRESS "/usr/bin/compress"|/* #define COMPRESS "/usr/bin/compress" -- disabled for recording */|' \
-    -e 's|^#define COMPRESS_EXTENSION "\.Z"|/* #define COMPRESS_EXTENSION ".Z" -- disabled for recording */|' \
-    "$T/include/config.h"
-rm -f "$T/include/config.h.bak"
-# ... and #version names /dev/urandom, as the Linux reference build does
-sed -i.bak -e 's|^\(# *define DEV_RANDOM\) "/dev/random"|\1 "/dev/urandom"|' \
-    "$T/include/unixconf.h"
-rm -f "$T/include/unixconf.h.bak"
-# The Phase II tree ships include/nhlua.h; the 5.0.0 release had the top
-# Makefile generate it.
-if [ ! -f "$UPSTREAM/include/nhlua.h" ]; then
-cat > "$T/include/nhlua.h" <<EOF
-/* nhlua.h - generated by c/build.sh (same as the top Makefile) */
-#include "../$LUAREL/src/lua.h"
-ATTRNORETURN LUA_API int   (lua_error) (lua_State *L) NORETURN;
-#include "../$LUAREL/src/lualib.h"
-#include "../$LUAREL/src/lauxlib.h"
-/*nhlua.h*/
-EOF
-fi
+rsync -a "$ROOT/c/nethack/" "$T/"
 fi
 cp "$ROOT/c/jsglue.c" "$T/src/jsglue.c"   # always fresh, even in link mode
 rm -f "$B/obj/nh/jsglue.o"
@@ -203,12 +158,13 @@ for f in "$DATADIR"/*; do
     # skip the binaries and the state the recorder harness clears before a
     # session (scripts/record-session.mjs clearStaleState; it keeps *.lua)
     case "$name" in
-        *.lua) ;;
+        *.lua) continue ;;   # from c/nethack/dat, below
         nethack|recover|record|xlogfile|logfile|livelog|paniclog|perm) continue ;;
         alock.*|block.*|bon*|*.0|*wizard*|*recorder*|*agent*) continue ;;
     esac
     cp "$f" "$D/$name"
 done
+cp "$ROOT"/c/nethack/dat/*.lua "$D/"
 # empty score files, as the recorder harness leaves them before a session
 : > "$D/record"; : > "$D/xlogfile"; : > "$D/logfile"; : > "$D/perm"
 cp "$ROOT/c/sysconf" "$D/sysconf"

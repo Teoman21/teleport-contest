@@ -23,7 +23,7 @@
       "c/livesnap-tables.h",
       "c/livesnap.c",
       "c/livesnap.h",
-      "c/patches/009-javascript-port.patch",
+      "c/nethack",
       "js",
       "wasm2js"
     ]

@@ -1,0 +1,43 @@
+/* $NHDT-Header: NetHack 5.0 objects.c 2026/06/20_22:26:43 NetHack-5.0:1.78 $ */
+/* Copyright (c) Mike Threepoint, 1989.                           */
+/* NetHack may be freely redistributed.  See license for details. */
+
+#include "config.h"
+#include "weight.h"
+#include "obj.h"
+
+#include "prop.h"
+#include "skills.h"
+#include "color.h"
+#include "objclass.h"
+
+static struct objdescr obj_descr_init[NUM_OBJECTS + 1] = {
+#define OBJECTS_DESCR_INIT
+#include "objects.h"
+#undef OBJECTS_DESCR_INIT
+};
+
+static struct objclass obj_init[NUM_OBJECTS + 1] = {
+#define OBJECTS_INIT
+#include "objects.h"
+#undef OBJECTS_INIT
+};
+
+void objects_globals_init(void); /* in hack.h but we're using config.h */
+
+#ifdef __EMSCRIPTEN__ /* Phase II extensions (c/ext.c) */
+struct objdescr obj_descr[SIZE(obj_descr_init) + EXT_MAX_OBJS];
+struct objclass objects[SIZE(obj_init) + EXT_MAX_OBJS];
+#else
+struct objdescr obj_descr[SIZE(obj_descr_init)];
+struct objclass objects[SIZE(obj_init)];
+#endif
+
+void
+objects_globals_init(void)
+{
+    memcpy(obj_descr, obj_descr_init, sizeof(obj_descr_init));
+    memcpy(objects, obj_init, sizeof(obj_init));
+}
+
+/*objects.c*/

@@ -18,11 +18,12 @@ contract.
   50 × (262144/B)^0.25. Our compiled engine is a few multi-megabyte lines,
   so any rebuild re-adds the whole file (~10 MB ≈ 20/50). Keep it small
   (`-Oz`, one build); keep our own JS lean and readable.
-- Diff Readability is an LLM answering questions about the `"sources"`
-  diff (comments stripped). So `"sources"` lists the C behind the engine
-  too (`c/*.c`, `*.h`, the port patch, build.sh): without it the
-  readers see only the compiled file. Keep that C plain and its names
-  telling.
+- Diff Readability is Haiku answering 200 questions about the `"sources"`
+  diff (comments stripped, $0.005 a try): 100 on Livesnap, Undo and
+  Extension, 100 "upstream" ones on how the updated game plays. So
+  `"sources"` lists the C behind the engine too: ours (`c/*.c`, `*.h`,
+  build.sh) and the game's (`c/nethack`): without it the readers see only
+  the compiled file. Keep our C plain and its names telling.
 - `node phase2/score-diff.mjs 552da2833656157b233e8243a325ae86def01457`
   computes it for HEAD (commit first).
 
@@ -30,10 +31,13 @@ contract.
 The game is the reference C, compiled to plain JavaScript
 (`docs/METHOD.md` has the Phase I story):
 
-- `c/build.sh`: the Phase II reference NetHack (`f08b2abe`, with its own
-  Lua 5.5 in `nhlua/lua`), the recorder patches (`nethack-c/patches/`
-  001–010) and our port patch (`c/patches/009-javascript-port.patch`),
-  compiled by emcc → wasm2js with Asyncify into **one** file,
+- `c/nethack/`: the game's C as the build compiles it: the Phase II
+  reference NetHack (`f08b2abe`) with the recorder patches
+  (`nethack-c/patches/` 001–010) and our JavaScript-build changes (each
+  marked `#ifdef __EMSCRIPTEN__`) applied; `src`, `include`, the `sys` and
+  `win/tty` files compiled, and the level Lua (`dat`).
+- `c/build.sh`: `c/nethack` + our C + Lua 5.5 (from the upstream checkout's
+  `nhlua/lua`), compiled by emcc → wasm2js with Asyncify into **one** file,
   `wasm2js/nethack-c.js`. No WebAssembly at run time. Reproducible: the build
   clock is pinned (`SOURCE_DATE_EPOCH`).
 - `c/jsglue.c`: key reads (async), screen frames to JS (with the turn and
@@ -97,12 +101,10 @@ The game is the reference C, compiled to plain JavaScript
   tarball `https://codeload.github.com/davidbau/NetHack/tar.gz/f08b2abe387955a52602b0e2e9495f402bd9b703`)
   and the native Phase II recorder's data files
   (`bash nethack-c/build-recorder.sh`). Env: `NETHACK_UPSTREAM`,
-  `NETHACK_DATADIR`, `NETHACK_PATCHES` (until the kit merge brings
-  patches 007–010 into `nethack-c/patches/`).
+  `NETHACK_DATADIR`.
 - `bash c/build.sh` (≈30 s); `bash c/build.sh link` relinks only.
-- To change C: `bash c/build.sh prepare`, edit files under
-  `.cache/jsbuild/tree/`, then `bash c/regen-port-patch.sh <paths>`.
-  Mark JS-build changes with `#ifdef __EMSCRIPTEN__` and a comment.
+- To change the game's C, edit `c/nethack/` and rebuild. Mark JS-build
+  changes with `#ifdef __EMSCRIPTEN__` and a comment.
 
 ## The work loop
 1. `node scripts/phase2-local-score.mjs`: plays the 30 sessions in
